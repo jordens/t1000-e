@@ -1,0 +1,20 @@
+[target.'cfg(all(target_arch = "arm", target_os = "none"))']
+rustflags = [
+    "-C",
+    "link-arg=-Tlink.x",
+    "-C",
+    "link-arg=-Tdefmt.x",
+    "-C",
+    "link-arg=--nmagic",
+]
+# runner = "probe-rs run --chip nRF52840_xxAA"
+# runner = "elf2uf2-rs -v -d -s"
+#cargo objcopy --release -- -O ihex output.hex
+#./uf2conv.py output.hex -c -f 0xada52840 -o output.uf2
+#cp output.uf2 /media/rj/T1000-E/
+
+[build]
+target = "thumbv7em-none-eabi"
+
+[env]
+DEFMT_LOG = "trace"
