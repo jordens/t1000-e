@@ -25,6 +25,7 @@ embassy-nrf = { version = "0.8.0", features = [
     "unstable-pac",
     "time",
     "net-driver",
+    "nfc-pins-as-gpio",
 ] }
 embedded-hal = { version = "1.0", features = ["defmt-03"] }
 # embedded-hal-async = { version = "1.0" }
@@ -41,10 +42,10 @@ cortex-m = { version = "0.7.6", features = [
     "critical-section-single-core",
 ] }
 cortex-m-rt = "0.7.0"
-panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 # serde = { version = "1.0.136", default-features = false }
 portable-atomic = "1"
 lr11xx = { path = "../lr11xx" }
+arbitrary-int = { version = "2.0.0", features = ["defmt", "hint"] }
 
 [profile.release]
 opt-level = "s"

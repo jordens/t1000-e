@@ -3,6 +3,7 @@
 
 use core::cell::RefCell;
 
+use arbitrary_int::{u24, u31};
 use defmt::{info, panic, unwrap};
 use embassy_nrf::{
     bind_interrupts,
@@ -22,7 +23,6 @@ use embassy_usb::{
     class::cdc_acm::{self, CdcAcmClass},
     driver::EndpointError,
 };
-use panic_probe as _;
 use portable_atomic::AtomicU64;
 use static_cell::{ConstStaticCell, StaticCell};
 
@@ -183,21 +183,104 @@ async fn main(spawner: embassy_executor::Spawner) {
         let mut nreset = gpio::Output::new(p.P1_10, Low, Standard);
         Timer::after_millis(1).await;
         nreset.set_high();
-        unwrap!(lr11xx::Lr11xx::new(spi, busy).await)
+        let mut radio = unwrap!(lr11xx::Lr11xx::new(spi, busy).await);
+        unwrap!(radio.set_reg_mode(true).await);
+        unwrap!(radio.clear_errors().await);
+
+        let en = lr11xx::ops::RfSwitch::default()
+            .with_rfsw0(true)
+            .with_rfsw1(true)
+            .with_rfsw2(true)
+            .with_rfsw3(true);
+        let rx = lr11xx::ops::RfSwitch::default()
+            .with_rfsw0(true)
+            .with_rfsw3(true);
+        let tx = lr11xx::ops::RfSwitch::default()
+            .with_rfsw0(true)
+            .with_rfsw1(true)
+            .with_rfsw3(true);
+        let tx_hp = lr11xx::ops::RfSwitch::default()
+            .with_rfsw1(true)
+            .with_rfsw3(true);
+        let gnss = lr11xx::ops::RfSwitch::default().with_rfsw1(true);
+        let cfg = lr11xx::ops::RfSwitchConfig::builder()
+            .with_enable(en)
+            .with_standby(Default::default())
+            .with_rx(rx)
+            .with_tx(tx)
+            .with_tx_hp(tx_hp)
+            .with_gnss(gnss)
+            .with_wifi(Default::default())
+            .build();
+        unwrap!(radio.set_dio_as_rf_switch(cfg).await);
+
+        let cfg = lr11xx::ops::LfClkConfig::builder()
+            .with_sel(lr11xx::ops::LfClkSel::Crystal)
+            .with_wait(true)
+            .build();
+        unwrap!(radio.config_lf_clock(cfg).await);
+
+        let cfg = lr11xx::ops::TcxoMode::builder()
+            .with_delay(u24::new(164))
+            .with_tune(lr11xx::ops::TcxoTune::V3p0)
+            .build();
+        unwrap!(radio.set_tcxo_mode(cfg).await);
+
+        unwrap!(radio.clear_errors().await);
+
+        let cfg = lr11xx::ops::Calibrate::builder()
+            .with_lf_rc(true)
+            .with_hf_rc(true)
+            .with_pll(true)
+            .with_adc(true)
+            .with_img(true)
+            .with_pll_tx(true)
+            .build();
+        unwrap!(radio.calibrate(cfg).await);
+
+        unwrap!(radio.set_packet_type(lr11xx::ops::PacketType::Gfsk).await);
+        unwrap!(radio.set_rf_frequency(868_000_000).await);
+        unwrap!(radio.calib_image(lr11xx::ops::Band::Ism863_870).await);
+
+        let cfg = lr11xx::ops::GfskModulation::builder()
+            .with_fdev(0)
+            .with_bandwidth(lr11xx::ops::GfskBandwidth::Hz234300)
+            .with_shape(lr11xx::ops::GfskShape::None)
+            .with_bitrate(u31::new(0))
+            .with_fractional(false)
+            .build();
+        unwrap!(radio.set_gfsk_modulation(cfg).await);
+
+        let cfg = lr11xx::ops::GfskPacket::builder()
+            .with_preamble_length_tx(0)
+            .with_preamble_detect(0)
+            .with_sync_word_len(0)
+            .with_addr_filter(lr11xx::ops::AddressFilter::None)
+            .with_packet_type(lr11xx::ops::GfskPacketType::Known)
+            .with_payload_len(0)
+            .with_crc_type(lr11xx::ops::CrcType::Off)
+            .with_whitening(false)
+            .build();
+        unwrap!(radio.set_gfsk_packet(cfg).await);
+
+        radio
     };
 
+    let mut old = false;
     loop {
-        let state = button.is_high();
         led_green.set_high();
         Timer::after_millis(200).await;
         led_green.set_low();
         Timer::after_millis(200).await;
-        info!("Hello");
-        if button.is_high() ^ state {
-            info!("{:?}", radio.status().await);
-            info!("{:?}", radio.errors().await);
-            info!("temp {:?}", radio.temp().await);
+        let new = button.is_high();
+        if new && !old {
+            info!("status {}", radio.status().await);
+            info!("status {}", radio.status().await);
+            info!("errors {}", radio.errors().await);
+            info!("temp {}", radio.temp().await);
+            info!("vbat {}", radio.vbat().await);
         }
+        old = new;
     }
 
     // embassy_nrf::power::set_system_off();
@@ -255,4 +338,33 @@ fn RTC2() {
             r.reset_event(embassy_nrf::rtc::Interrupt::Overflow);
         }
     });
+}
+
+use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+#[panic_handler]
+fn panic(info: &PanicInfo) -> ! {
+    static PANICKED: AtomicBool = AtomicBool::new(false);
+    if !PANICKED.load(Ordering::Relaxed) {
+        PANICKED.store(true, Ordering::Relaxed);
+        defmt::error!("{}", defmt::Display2Format(info));
+    }
+    hard_fault();
+}
+
+fn hard_fault() -> ! {
+    // If `UsageFault` is enabled, we disable that first, since otherwise `udf` will cause that
+    // exception instead of `HardFault`.
+    {
+        const SHCSR: *mut u32 = 0xE000ED24usize as _;
+        const USGFAULTENA: usize = 18;
+
+        unsafe {
+            let mut shcsr = core::ptr::read_volatile(SHCSR);
+            shcsr &= !(1 << USGFAULTENA);
+            core::ptr::write_volatile(SHCSR, shcsr);
+        }
+    }
+    cortex_m::asm::udf();
 }
