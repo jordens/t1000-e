@@ -33,7 +33,6 @@ embedded-hal-bus = { version = "0.1", features = ["async"] }
 # embedded-io-async = { version = "0.6.1", features = ["defmt-03"] }
 embassy-usb = { version = "0.5.1", features = ["defmt"] }
 defmt = "1.0.1"
-defmt-bbq = "0.1.0"
 defmtusb = { path = "../defmtusb" }
 # defmt-rtt = "1.0.0"
 static_cell = { version = "2" }

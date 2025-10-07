@@ -9,9 +9,9 @@ rustflags = [
 ]
 # runner = "probe-rs run --chip nRF52840_xxAA"
 # runner = "elf2uf2-rs -v -d -s"
-#cargo objcopy --release -- -O ihex output.hex
-#./uf2conv.py output.hex -c -f 0xada52840 -o output.uf2
-#cp output.uf2 /media/rj/T1000-E/
+
+# cargo objcopy --release -- -O ihex output.hex && ./uf2conv.py output.hex -c -f 0xada52840 -o /media/rj/T1000-E/output.uf2
+# socat /dev/ttyACM0,raw,echo=0,b115200 STDOUT | defmt-print -e ~/src/t1000-e/target/thumbv7em-none-eabi/release/t1000-e
 
 [build]
 target = "thumbv7em-none-eabi"

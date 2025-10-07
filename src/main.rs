@@ -4,7 +4,6 @@
 use core::cell::RefCell;
 
 use defmt::{info, panic, unwrap};
-// use defmt_rtt as _;
 use embassy_nrf::{
     bind_interrupts,
     gpio::{
@@ -100,13 +99,12 @@ async fn main(spawner: embassy_executor::Spawner) {
 
         unwrap!(spawner.spawn(usb_task(usb)));
         // unwrap!(spawner.spawn(echo_task(serial)));
-        // unwrap!(spawner.spawn(echo_task(trace)));
         unwrap!(spawner.spawn(defmt_forward_task(trace)));
     }
 
     let mut led_green = gpio::Output::new(p.P0_24, Low, Standard);
     let mut _led_red = gpio::Output::new(p.P0_03, Low, Standard); // NC?
-    let _button = gpio::Input::new(p.P0_06, Pull::Down);
+    let button = gpio::Input::new(p.P0_06, Pull::Down);
 
     #[cfg(debug_assertions)]
     let mut _debug = {
@@ -173,7 +171,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         // GD25Q64EN (or P25Q16H ?)
     };
 
-    let mut _radio = {
+    let mut radio = {
         let mut config = spim::Config::default();
         config.frequency = spim::Frequency::M16;
         let spim = spim::Spim::new(p.SPI2, Irqs, p.P0_11, p.P1_08, p.P1_09, config);
@@ -189,15 +187,20 @@ async fn main(spawner: embassy_executor::Spawner) {
     };
 
     loop {
-        //for _ in 0..10 {
+        let state = button.is_high();
         led_green.set_high();
         Timer::after_millis(200).await;
         led_green.set_low();
         Timer::after_millis(200).await;
         info!("Hello");
+        if button.is_high() ^ state {
+            info!("{:?}", radio.status().await);
+            info!("{:?}", radio.errors().await);
+            info!("temp {:?}", radio.temp().await);
+        }
     }
 
-    embassy_nrf::power::set_system_off();
+    // embassy_nrf::power::set_system_off();
 }
 
 type MyDriver = usb::Driver<'static, HardwareVbusDetect>;
@@ -205,6 +208,7 @@ type MyDriver = usb::Driver<'static, HardwareVbusDetect>;
 #[embassy_executor::task]
 async fn usb_task(mut device: UsbDevice<'static, MyDriver>) {
     device.run().await;
+    // device.disable().await;
 }
 
 struct Disconnected;
