@@ -1,7 +1,10 @@
 #![no_std]
 #![no_main]
 
+use core::cell::RefCell;
+
 use defmt::{info, panic, unwrap};
+// use defmt_rtt as _;
 use embassy_nrf::{
     bind_interrupts,
     gpio::{
@@ -10,17 +13,19 @@ use embassy_nrf::{
         OutputDrive::Standard,
         Pull,
     },
-    interrupt, pac, peripherals, pwm, qspi, saadc, spim, twim, uarte,
+    interrupt, pac, peripherals, pwm, qspi, rtc, saadc, spim, twim, uarte,
     usb::{self, vbus_detect::HardwareVbusDetect},
 };
+use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
 use embassy_time::Timer;
 use embassy_usb::{
     UsbDevice,
     class::cdc_acm::{self, CdcAcmClass},
     driver::EndpointError,
 };
+use panic_probe as _;
+use portable_atomic::AtomicU64;
 use static_cell::{ConstStaticCell, StaticCell};
-use {defmt_rtt as _, panic_probe as _};
 
 bind_interrupts!(struct Irqs {
     UARTE0 => uarte::InterruptHandler<peripherals::UARTE0>;
@@ -33,6 +38,10 @@ bind_interrupts!(struct Irqs {
     CLOCK_POWER => usb::vbus_detect::InterruptHandler;
 });
 
+static RTC_OVERFLOWS: AtomicU64 = AtomicU64::new(0);
+static RTC: Mutex<CriticalSectionRawMutex, RefCell<Option<rtc::Rtc<'static>>>> =
+    Mutex::new(RefCell::new(None));
+
 #[embassy_executor::main]
 async fn main(spawner: embassy_executor::Spawner) {
     let p = {
@@ -42,6 +51,17 @@ async fn main(spawner: embassy_executor::Spawner) {
         config.time_interrupt_priority = interrupt::Priority::P2;
         embassy_nrf::init(config)
     };
+
+    #[cfg(debug_assertions)]
+    {
+        let mut rtc = unwrap!(rtc::Rtc::new(p.RTC2, 2));
+        rtc.enable_interrupt(rtc::Interrupt::Overflow, true);
+        rtc.enable_event(embassy_nrf::rtc::Interrupt::Overflow);
+        rtc.enable();
+        RTC.lock(|r| {
+            *r.borrow_mut() = Some(rtc);
+        });
+    }
 
     let charger_detect = gpio::Input::new(p.P0_05, Pull::None);
     let _charger_done = gpio::Input::new(p.P1_04, Pull::None);
@@ -60,30 +80,35 @@ async fn main(spawner: embassy_executor::Spawner) {
         config.max_power = 200;
         config.max_packet_size_0 = 64;
 
-        static CONFIG_DESC: StaticCell<[u8; 256]> = StaticCell::new();
-        static BOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
-        static MSOS_DESC: StaticCell<[u8; 128]> = StaticCell::new();
-        static CONTROL_BUF: StaticCell<[u8; 128]> = StaticCell::new();
+        static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
+        static BOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
+        static MSOS_DESC: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
+        static CONTROL_BUF: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
         let mut builder = embassy_usb::Builder::new(
             driver,
             config,
-            &mut CONFIG_DESC.init([0; 256])[..],
-            &mut BOS_DESC.init([0; 256])[..],
-            &mut MSOS_DESC.init([0; 128])[..],
-            &mut CONTROL_BUF.init([0; 128])[..],
+            CONFIG_DESC.take(),
+            BOS_DESC.take(),
+            MSOS_DESC.take(),
+            CONTROL_BUF.take(),
         );
 
         static STATE: StaticCell<cdc_acm::State> = StaticCell::new();
-        let class = CdcAcmClass::new(&mut builder, STATE.init(cdc_acm::State::new()), 64);
+        // let serial = CdcAcmClass::new(&mut builder, STATE.init(cdc_acm::State::new()), 64);
+        let trace = CdcAcmClass::new(&mut builder, STATE.init(cdc_acm::State::new()), 64);
         let usb = builder.build();
+
         unwrap!(spawner.spawn(usb_task(usb)));
-        unwrap!(spawner.spawn(echo_task(class)));
+        // unwrap!(spawner.spawn(echo_task(serial)));
+        // unwrap!(spawner.spawn(echo_task(trace)));
+        unwrap!(spawner.spawn(defmt_forward_task(trace)));
     }
 
     let mut led_green = gpio::Output::new(p.P0_24, Low, Standard);
     let mut _led_red = gpio::Output::new(p.P0_03, Low, Standard); // NC?
     let _button = gpio::Input::new(p.P0_06, Pull::Down);
 
+    #[cfg(debug_assertions)]
     let mut _debug = {
         let mut config = uarte::Config::default();
         config.baudrate = uarte::Baudrate::BAUD115200;
@@ -105,7 +130,7 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     let _buzzer = {
         let _en = gpio::Output::new(p.P1_05, Low, Standard);
-        let pwm = pwm::SimplePwm::new_1ch(p.PWM0, p.P0_25);
+        let pwm = pwm::SimplePwm::new_1ch(p.PWM1, p.P0_25);
         pwm.set_prescaler(pwm::Prescaler::Div128);
         pwm.set_max_duty(32767);
         pwm
@@ -115,7 +140,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         let config = twim::Config::default();
         static RAM_BUFFER: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; 16]);
         let i2c = twim::Twim::new(p.TWISPI0, Irqs, p.P0_26, p.P0_27, config, RAM_BUFFER.take());
-        let _pwr = gpio::Output::new(p.P1_07, Low, Standard);
+        let _en = gpio::Output::new(p.P1_07, Low, Standard);
         let _int1 = gpio::Input::new(p.P1_02, Pull::None);
         i2c
         // qma6100p
@@ -163,11 +188,13 @@ async fn main(spawner: embassy_executor::Spawner) {
         unwrap!(lr11xx::Lr11xx::new(spi, busy).await)
     };
 
-    for _ in 0..10 {
+    loop {
+        //for _ in 0..10 {
         led_green.set_high();
         Timer::after_millis(200).await;
         led_green.set_low();
         Timer::after_millis(200).await;
+        info!("Hello");
     }
 
     embassy_nrf::power::set_system_off();
@@ -178,14 +205,6 @@ type MyDriver = usb::Driver<'static, HardwareVbusDetect>;
 #[embassy_executor::task]
 async fn usb_task(mut device: UsbDevice<'static, MyDriver>) {
     device.run().await;
-}
-
-#[embassy_executor::task]
-async fn echo_task(mut class: CdcAcmClass<'static, MyDriver>) {
-    loop {
-        class.wait_connection().await;
-        let _ = echo(&mut class).await;
-    }
 }
 
 struct Disconnected;
@@ -199,12 +218,37 @@ impl From<EndpointError> for Disconnected {
     }
 }
 
+#[embassy_executor::task]
+async fn echo_task(mut cdc: CdcAcmClass<'static, MyDriver>) {
+    loop {
+        cdc.wait_connection().await;
+        let _ = echo(&mut cdc).await;
+    }
+}
+
 async fn echo(class: &mut CdcAcmClass<'static, MyDriver>) -> Result<(), Disconnected> {
     let mut buf = [0; 64];
     loop {
+        class.write_packet(b"-").await?;
         let n = class.read_packet(&mut buf).await?;
         let data = &buf[..n];
-        info!("data: {:x}", data);
         class.write_packet(data).await?;
     }
+}
+
+#[embassy_executor::task]
+async fn defmt_forward_task(cdc: CdcAcmClass<'static, MyDriver>) {
+    let _ = defmtusb::logger(cdc.split().0, 64).await;
+}
+
+#[interrupt]
+fn RTC2() {
+    RTC.lock(|r| {
+        let mut r0 = r.borrow_mut();
+        let r = r0.as_mut().unwrap();
+        if r.is_event_triggered(rtc::Interrupt::Overflow) {
+            RTC_OVERFLOWS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            r.reset_event(embassy_nrf::rtc::Interrupt::Overflow);
+        }
+    });
 }
