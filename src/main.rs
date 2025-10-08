@@ -23,7 +23,6 @@ use embassy_usb::{
     class::cdc_acm::{self, CdcAcmClass},
     driver::EndpointError,
 };
-use panic_halt as _;
 use portable_atomic::AtomicU64;
 use static_cell::{ConstStaticCell, StaticCell};
 
@@ -357,15 +356,17 @@ async fn main(spawner: embassy_executor::Spawner) {
         let new = button.is_high();
         if new && !old {
             let _ = radio.status().await;
-            info!("status {}", unwrap!(radio.status().await));
+            let (status, interrupt) = unwrap!(radio.status().await);
+            info!("status {}", status);
+            info!("status {}", interrupt);
             info!("errors {}", unwrap!(radio.errors().await));
-            //info!("temp {}", unwrap!(radio.temp().await));
-            //info!("vbat {}", unwrap!(radio.vbat().await));
+            // info!("temp {}", unwrap!(radio.temp().await));
+            // info!("vbat {}", unwrap!(radio.vbat().await));
         }
         old = new;
     }
 
-    // embassy_nrf::power::set_system_off();
+    //
 }
 
 type MyDriver = usb::Driver<'static, HardwareVbusDetect>;
@@ -420,4 +421,10 @@ fn RTC2() {
             r.reset_event(embassy_nrf::rtc::Interrupt::Overflow);
         }
     });
+}
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    embassy_nrf::power::set_system_off();
+    loop {}
 }
