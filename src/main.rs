@@ -23,6 +23,7 @@ use embassy_usb::{
     class::cdc_acm::{self, CdcAcmClass},
     driver::EndpointError,
 };
+use panic_halt as _;
 use portable_atomic::AtomicU64;
 use static_cell::{ConstStaticCell, StaticCell};
 
@@ -419,34 +420,4 @@ fn RTC2() {
             r.reset_event(embassy_nrf::rtc::Interrupt::Overflow);
         }
     });
-}
-
-use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicBool, Ordering};
-
-#[panic_handler]
-fn panic(info: &PanicInfo) -> ! {
-    static PANICKED: AtomicBool = AtomicBool::new(false);
-    if !PANICKED.load(Ordering::Relaxed) {
-        PANICKED.store(true, Ordering::Relaxed);
-        // defmt::error!("{}", defmt::Display2Format(info));
-    }
-    // TODO flush!
-    hard_fault();
-}
-
-fn hard_fault() -> ! {
-    // If `UsageFault` is enabled, we disable that first, since otherwise `udf` will cause that
-    // exception instead of `HardFault`.
-    {
-        const SHCSR: *mut u32 = 0xE000ED24usize as _;
-        const USGFAULTENA: usize = 18;
-
-        unsafe {
-            let mut shcsr = core::ptr::read_volatile(SHCSR);
-            shcsr &= !(1 << USGFAULTENA);
-            core::ptr::write_volatile(SHCSR, shcsr);
-        }
-    }
-    cortex_m::asm::udf();
 }
