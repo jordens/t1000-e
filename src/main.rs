@@ -176,8 +176,11 @@ async fn main(spawner: embassy_executor::Spawner) {
         config.frequency = spim::Frequency::M16;
         let spim = spim::Spim::new(p.SPI2, Irqs, p.P0_11, p.P1_08, p.P1_09, config);
         let ncs = gpio::Output::new(p.P0_12, High, Standard);
-        let spi =
-            embedded_hal_bus::spi::ExclusiveDevice::new(spim, ncs, embedded_hal_bus::spi::NoDelay);
+        let spi = unwrap!(embedded_hal_bus::spi::ExclusiveDevice::new(
+            spim,
+            ncs,
+            embedded_hal_bus::spi::NoDelay
+        ));
         let busy = gpio::Input::new(p.P0_07, Pull::None);
         let _dio9 = gpio::Input::new(p.P1_01, Pull::Down); // irq
         let mut nreset = gpio::Output::new(p.P1_10, Low, Standard);
@@ -185,7 +188,6 @@ async fn main(spawner: embassy_executor::Spawner) {
         nreset.set_high();
         let mut radio = unwrap!(lr11xx::Lr11xx::new(spi, busy).await);
         unwrap!(radio.set_reg_mode(true).await);
-        unwrap!(radio.clear_errors().await);
 
         let en = lr11xx::ops::RfSwitch::default()
             .with_rfsw0(true)
@@ -263,6 +265,85 @@ async fn main(spawner: embassy_executor::Spawner) {
             .build();
         unwrap!(radio.set_gfsk_packet(cfg).await);
 
+        // Configure the chip to be controlled manually
+        unwrap!(
+            radio
+                .write_regmem_mask32(0x00F20214, 0x00080000, 0x00080000)
+                .await
+        );
+        unwrap!(
+            radio
+                .write_regmem_mask32(0x00F20230, 0x71110000, 0x71100000)
+                .await
+        );
+
+        let freq = 868_000_000;
+        let cfg = if freq <= 600_000_000 {
+            lr11xx::ops::RssiCalibration::builder()
+                .with_gain_offset(0)
+                .with_g4(lr11xx::ops::RssiGain::P2dB0)
+                .with_g5(lr11xx::ops::RssiGain::P2dB0)
+                .with_g6(lr11xx::ops::RssiGain::P0dB5)
+                .with_g7(lr11xx::ops::RssiGain::P1dB5)
+                .with_g8(lr11xx::ops::RssiGain::Zero)
+                .with_g9(lr11xx::ops::RssiGain::N1dB0)
+                .with_g10(lr11xx::ops::RssiGain::N2dB0)
+                .with_g11(lr11xx::ops::RssiGain::N2dB0)
+                .with_g12(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp1(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp2(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp3(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp4(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp5(lr11xx::ops::RssiGain::P1dB5)
+                .with_g13hp6(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp7(lr11xx::ops::RssiGain::P3dB0)
+                .build()
+        } else if freq <= 2_000_000_000 {
+            lr11xx::ops::RssiCalibration::builder()
+                .with_gain_offset(2018)
+                .with_g4(lr11xx::ops::RssiGain::N1dB0)
+                .with_g5(lr11xx::ops::RssiGain::N2dB0)
+                .with_g6(lr11xx::ops::RssiGain::P1dB5)
+                .with_g7(lr11xx::ops::RssiGain::P2dB0)
+                .with_g8(lr11xx::ops::RssiGain::P3dB0)
+                .with_g9(lr11xx::ops::RssiGain::P2dB0)
+                .with_g10(lr11xx::ops::RssiGain::P3dB0)
+                .with_g11(lr11xx::ops::RssiGain::P3dB5)
+                .with_g12(lr11xx::ops::RssiGain::N4dB0)
+                .with_g13(lr11xx::ops::RssiGain::N3dB5)
+                .with_g13hp1(lr11xx::ops::RssiGain::N2dB0)
+                .with_g13hp2(lr11xx::ops::RssiGain::N4dB0)
+                .with_g13hp3(lr11xx::ops::RssiGain::N2dB0)
+                .with_g13hp4(lr11xx::ops::RssiGain::N2dB0)
+                .with_g13hp5(lr11xx::ops::RssiGain::N1dB0)
+                .with_g13hp6(lr11xx::ops::RssiGain::N2dB0)
+                .with_g13hp7(lr11xx::ops::RssiGain::N3dB5)
+                .build()
+        } else {
+            lr11xx::ops::RssiCalibration::builder()
+                .with_gain_offset(0)
+                .with_g4(lr11xx::ops::RssiGain::P2dB5)
+                .with_g5(lr11xx::ops::RssiGain::P2dB0)
+                .with_g6(lr11xx::ops::RssiGain::P1dB5)
+                .with_g7(lr11xx::ops::RssiGain::P2dB0)
+                .with_g8(lr11xx::ops::RssiGain::P1dB0)
+                .with_g9(lr11xx::ops::RssiGain::P1dB5)
+                .with_g10(lr11xx::ops::RssiGain::P1dB0)
+                .with_g11(lr11xx::ops::RssiGain::P1dB0)
+                .with_g12(lr11xx::ops::RssiGain::N4dB0)
+                .with_g13(lr11xx::ops::RssiGain::P3dB5)
+                .with_g13hp1(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp2(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp3(lr11xx::ops::RssiGain::P2dB5)
+                .with_g13hp4(lr11xx::ops::RssiGain::P2dB5)
+                .with_g13hp5(lr11xx::ops::RssiGain::P2dB0)
+                .with_g13hp6(lr11xx::ops::RssiGain::P3dB0)
+                .with_g13hp7(lr11xx::ops::RssiGain::P3dB0)
+                .build()
+        };
+        unwrap!(radio.set_rssi_calibration(cfg).await);
+
         radio
     };
 
@@ -274,11 +355,11 @@ async fn main(spawner: embassy_executor::Spawner) {
         Timer::after_millis(200).await;
         let new = button.is_high();
         if new && !old {
-            info!("status {}", radio.status().await);
-            info!("status {}", radio.status().await);
-            info!("errors {}", radio.errors().await);
-            info!("temp {}", radio.temp().await);
-            info!("vbat {}", radio.vbat().await);
+            let _ = radio.status().await;
+            info!("status {}", unwrap!(radio.status().await));
+            info!("errors {}", unwrap!(radio.errors().await));
+            //info!("temp {}", unwrap!(radio.temp().await));
+            //info!("vbat {}", unwrap!(radio.vbat().await));
         }
         old = new;
     }
@@ -348,8 +429,9 @@ fn panic(info: &PanicInfo) -> ! {
     static PANICKED: AtomicBool = AtomicBool::new(false);
     if !PANICKED.load(Ordering::Relaxed) {
         PANICKED.store(true, Ordering::Relaxed);
-        defmt::error!("{}", defmt::Display2Format(info));
+        // defmt::error!("{}", defmt::Display2Format(info));
     }
+    // TODO flush!
     hard_fault();
 }
 

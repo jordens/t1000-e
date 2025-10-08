@@ -29,7 +29,7 @@ embassy-nrf = { version = "0.8.0", features = [
 ] }
 embedded-hal = { version = "1.0", features = ["defmt-03"] }
 # embedded-hal-async = { version = "1.0" }
-embedded-hal-bus = { version = "0.1", features = ["async"] }
+embedded-hal-bus = { version = "0.3", features = ["async"] }
 # embedded-io = { version = "0.6.0", features = ["defmt-03"] }
 # embedded-io-async = { version = "0.6.1", features = ["defmt-03"] }
 embassy-usb = { version = "0.5.1", features = ["defmt"] }
@@ -45,7 +45,11 @@ cortex-m-rt = "0.7.0"
 # serde = { version = "1.0.136", default-features = false }
 portable-atomic = "1"
 lr11xx = { path = "../lr11xx" }
-arbitrary-int = { version = "2.0.0", features = ["defmt", "hint"] }
+arbitrary-int = { version = "1.3.0", features = ["defmt", "hint"] }
 
 [profile.release]
 opt-level = "s"
+lto = true
+incremental = false
+codegen-units = 1
+debug = true

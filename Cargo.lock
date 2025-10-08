@@ -19,12 +19,6 @@ name = "arbitrary-int"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "825297538d77367557b912770ca3083f778a196054b3ee63b22673c4a3cae0a5"
-
-[[package]]
-name = "arbitrary-int"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c858caffa49edfc4ecc45a4bec37abd3e88041a2903816f10f990b7b41abc281"
 dependencies = [
  "defmt 0.3.100",
 ]
@@ -56,7 +50,7 @@ version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec187a89ab07e209270175faf9e07ceb2755d984954e58a2296e325ddece2762"
 dependencies = [
- "arbitrary-int 1.3.0",
+ "arbitrary-int",
  "proc-macro2",
  "quote",
  "syn 2.0.106",
@@ -475,9 +469,9 @@ dependencies = [
 
 [[package]]
 name = "embedded-hal-bus"
-version = "0.1.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57b4e6ede84339ebdb418cd986e6320a34b017cdf99b5cc3efceec6450b06886"
+checksum = "513e0b3a8fb7d3013a8ae17a834283f170deaf7d0eeab0a7c1a36ad4dd356d22"
 dependencies = [
  "critical-section",
  "embedded-hal 1.0.0",
@@ -610,7 +604,7 @@ checksum = "34080505efa8e45a4b816c349525ebe327ceaa8559756f0356cba97ef3bf7432"
 name = "lr11xx"
 version = "0.1.0"
 dependencies = [
- "arbitrary-int 2.0.0",
+ "arbitrary-int",
  "bitbybit",
  "bytemuck",
  "defmt 1.0.1",
@@ -828,7 +822,7 @@ dependencies = [
 name = "t1000-e"
 version = "0.1.0"
 dependencies = [
- "arbitrary-int 2.0.0",
+ "arbitrary-int",
  "cortex-m",
  "cortex-m-rt",
  "defmt 1.0.1",
