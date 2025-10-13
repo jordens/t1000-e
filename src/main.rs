@@ -16,8 +16,14 @@ use embassy_nrf::{
     interrupt, pac, peripherals, pwm, qspi, rtc, saadc, spim, twim, uarte,
     usb::{self, vbus_detect::HardwareVbusDetect},
 };
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
-use embassy_time::{Duration, Timer};
+use embassy_sync::{
+    blocking_mutex::{
+        Mutex,
+        raw::{CriticalSectionRawMutex, ThreadModeRawMutex},
+    },
+    channel::Channel,
+};
+use embassy_time::{Duration, Instant, Timer, with_deadline};
 use embassy_usb::{
     UsbDevice,
     class::cdc_acm::{self, CdcAcmClass},
@@ -190,7 +196,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         // GD25Q64EN (or P25Q16H ?)
     };
 
-    let mut radio = {
+    let radio = {
         let mut config = spim::Config::default();
         config.frequency = spim::Frequency::M16;
         let spim = spim::Spim::new(p.SPI2, Irqs, p.P0_11, p.P1_08, p.P1_09, config);
@@ -266,10 +272,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         unwrap!(radio.clear_errors().await);
         unwrap!(radio.clear_irq(lr11xx::ops::Interrupt::ALL).await);
 
-        unwrap!(radio.set_packet_type(lr11xx::ops::PacketType::LoRa).await);
-
         let freq = 868_000_000;
-        unwrap!(radio.set_rf_frequency(freq).await);
         let cfg = {
             use lr11xx::ops::RssiGain::*;
             if freq <= 600_000_000 {
@@ -338,69 +341,132 @@ async fn main(spawner: embassy_executor::Spawner) {
             }
         };
         unwrap!(radio.set_rssi_calibration(cfg).await);
-        let cfg = lr11xx::ops::Band::Other(freq..freq);
-        unwrap!(radio.calib_image(cfg).await);
-        let cfg = lr11xx::ops::PaConfig::default().with_hp(false);
-        unwrap!(radio.set_pa_config(cfg).await);
-        let cfg = lr11xx::ops::TxParams::builder()
-            .with_ramp_time(Default::default())
-            .with_tx_power(14)
-            .build();
-        unwrap!(radio.set_tx_params(cfg).await);
-        let cfg = lr11xx::ops::FallbackMode::default();
-        unwrap!(radio.set_rx_tx_fallback_mode(cfg).await);
-        unwrap!(radio.set_rx_boosted(false).await);
-        let cfg = lr11xx::ops::LoRaModulation::builder()
-            .with_sf(lr11xx::ops::SpreadingFactor::SF7)
-            .with_bwl(lr11xx::ops::LoRaBandwidth::KHz125)
-            .with_cr(lr11xx::ops::CodingRate::Short45)
-            .with_low_data_rate_optimize(true)
-            .build();
-        unwrap!(radio.set_lora_modulation(cfg).await);
-        let cfg = lr11xx::ops::LoRaPacket::builder()
-            .with_preamble_length(8)
-            .with_header_implicit(false)
-            .with_payload_length(7)
-            .with_crc(false)
-            .with_invert_iq(false)
-            .build();
-        unwrap!(radio.set_lora_packet(cfg).await);
-        unwrap!(radio.set_lora_sync_word(0x12).await);
-
-        for freq in (865_000_000..=868_000_000).step_by(200_000) {
-            unwrap!(radio.set_rf_frequency(freq).await);
-            unwrap!(radio.set_rx(u24::MAX).await); // continuous
-            Timer::after_millis(1).await; // T_SET_RX_TO_VALID_RSSI
-            let mut levels = [0u8; 32];
-            for _ in 0..100 {
-                Timer::after_micros(800).await; // stable RSSI
-                let q = unwrap!(radio.rssi_inst().await) as i32; // -0.5 dBm
-                let q = (((256 - q) / 4) as usize).max(0).min(levels.len() - 1);
-                levels[q] += 1;
-            }
-            unwrap!(radio.standby(true).await);
-            info!("{}: {}", freq, levels);
-        }
 
         radio
     };
 
-    // panic!();
+    unwrap!(spawner.spawn(button_task(button)));
+    unwrap!(spawner.spawn(led_task(led_green)));
+    unwrap!(spawner.spawn(radio_task(radio)));
 
+    loop {}
+}
+
+enum RadioEvent {
+    Rssi,
+    Info,
+}
+
+static RADIO: Channel<ThreadModeRawMutex, RadioEvent, 1> = Channel::new();
+
+#[embassy_executor::task]
+async fn radio_task(
+    mut radio: lr11xx::Lr11xx<
+        embedded_hal_bus::spi::ExclusiveDevice<
+            spim::Spim<'static>,
+            gpio::Output<'static>,
+            embedded_hal_bus::spi::NoDelay,
+        >,
+        gpio::Input<'static>,
+    >,
+) {
+    loop {
+        match RADIO.receive().await {
+            RadioEvent::Info => {
+                let _ = radio.status().await;
+                let (status, interrupt) = unwrap!(radio.status().await);
+                info!("status {}", status);
+                info!("status {}", interrupt);
+                info!("errors {}", unwrap!(radio.errors().await));
+                // info!("temp {}", unwrap!(radio.temp().await));
+                // info!("vbat {}", unwrap!(radio.vbat().await));
+            }
+            RadioEvent::Rssi => {
+                unwrap!(radio.set_packet_type(lr11xx::ops::PacketType::LoRa).await);
+
+                let freq = 868_000_000;
+                unwrap!(radio.set_rf_frequency(freq).await);
+                let cfg = lr11xx::ops::Band::Other(freq..freq);
+                unwrap!(radio.calib_image(cfg).await);
+                let cfg = lr11xx::ops::PaConfig::default().with_hp(false);
+                unwrap!(radio.set_pa_config(cfg).await);
+                let cfg = lr11xx::ops::TxParams::builder()
+                    .with_ramp_time(Default::default())
+                    .with_tx_power(14)
+                    .build();
+                unwrap!(radio.set_tx_params(cfg).await);
+                let cfg = lr11xx::ops::FallbackMode::default();
+                unwrap!(radio.set_rx_tx_fallback_mode(cfg).await);
+                unwrap!(radio.set_rx_boosted(false).await);
+                let cfg = lr11xx::ops::LoRaModulation::builder()
+                    .with_sf(lr11xx::ops::SpreadingFactor::SF7)
+                    .with_bwl(lr11xx::ops::LoRaBandwidth::KHz125)
+                    .with_cr(lr11xx::ops::CodingRate::Short45)
+                    .with_low_data_rate_optimize(true)
+                    .build();
+                unwrap!(radio.set_lora_modulation(cfg).await);
+                let cfg = lr11xx::ops::LoRaPacket::builder()
+                    .with_preamble_length(8)
+                    .with_header_implicit(false)
+                    .with_payload_length(7)
+                    .with_crc(false)
+                    .with_invert_iq(false)
+                    .build();
+                unwrap!(radio.set_lora_packet(cfg).await);
+                unwrap!(radio.set_lora_sync_word(0x12).await);
+
+                for freq in (865_000_000..=868_000_000).step_by(200_000) {
+                    unwrap!(radio.set_rf_frequency(freq).await);
+                    unwrap!(radio.set_rx(u24::MAX).await); // continuous
+                    Timer::after_millis(1).await; // T_SET_RX_TO_VALID_RSSI
+                    let mut levels = [0u8; 32];
+                    for _ in 0..100 {
+                        Timer::after_micros(800).await; // stable RSSI
+                        let q = unwrap!(radio.rssi_inst().await) as i32; // -0.5 dBm
+                        let q = (((256 - q) / 4) as usize).max(0).min(levels.len() - 1);
+                        levels[q] += 1;
+                    }
+                    unwrap!(radio.standby(true).await);
+                    info!("{}: {}", freq, levels);
+                }
+            }
+        }
+    }
+}
+
+#[embassy_executor::task]
+async fn led_task(mut led_green: gpio::Output<'static>) {
     loop {
         led_green.set_high();
-        Timer::after_millis(200).await;
+        Timer::after_millis(10).await;
         led_green.set_low();
-        Timer::after_millis(200).await;
-        if button.debounce().await == gpio::Level::High {
-            let _ = radio.status().await;
-            let (status, interrupt) = unwrap!(radio.status().await);
-            info!("status {}", status);
-            info!("status {}", interrupt);
-            info!("errors {}", unwrap!(radio.errors().await));
-            // info!("temp {}", unwrap!(radio.temp().await));
-            // info!("vbat {}", unwrap!(radio.vbat().await));
+        Timer::after_millis(490).await;
+    }
+}
+
+#[embassy_executor::task]
+async fn button_task(mut btn: debounce::Debounce<'static>) {
+    loop {
+        btn.debounce().await; // press
+        let start = Instant::now();
+        if with_deadline(start + Duration::from_secs(1), btn.debounce())
+            .await
+            .is_ok()
+        {
+            // < 1s
+            RADIO.send(RadioEvent::Info).await;
+        } else if with_deadline(start + Duration::from_secs(5), btn.debounce())
+            .await
+            .is_ok()
+        {
+            // < 5s
+            RADIO.send(RadioEvent::Rssi).await;
+        } else {
+            // > 5s
+            btn.debounce().await;
+            panic!("Off");
         }
+        info!("Button pressed for: {}ms", start.elapsed().as_millis());
     }
 }
 
