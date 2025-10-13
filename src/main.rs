@@ -3,7 +3,7 @@
 
 use core::cell::RefCell;
 
-use arbitrary_int::{u24, u31};
+use arbitrary_int::{Number, u24};
 use defmt::{info, panic, unwrap};
 use embassy_nrf::{
     bind_interrupts,
@@ -74,8 +74,8 @@ async fn main(spawner: embassy_executor::Spawner) {
 
         let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
         config.manufacturer = Some("Experimental");
-        config.product = Some("T1000-E Example");
-        config.serial_number = Some("12345678");
+        config.product = Some("Rust T1000-E");
+        // config.serial_number = Some("12345678");
         config.max_power = 200;
         config.max_packet_size_0 = 64;
 
@@ -92,9 +92,23 @@ async fn main(spawner: embassy_executor::Spawner) {
             CONTROL_BUF.take(),
         );
 
-        static STATE: StaticCell<cdc_acm::State> = StaticCell::new();
+        static CDCACM_STATE: StaticCell<cdc_acm::State> = StaticCell::new();
         // let serial = CdcAcmClass::new(&mut builder, STATE.init(cdc_acm::State::new()), 64);
-        let trace = CdcAcmClass::new(&mut builder, STATE.init(cdc_acm::State::new()), 64);
+        let trace = CdcAcmClass::new(&mut builder, CDCACM_STATE.init(cdc_acm::State::new()), 64);
+        // use embassy_usb::class::hid;
+        // static HID_STATE: StaticCell<hid::State> = StaticCell::new();
+        // gen_hid_descriptor...
+        // let config = hid::Config {
+        //     report_descriptor: &[],
+        //     request_handler: None,
+        //     poll_ms: 255,
+        //     max_packet_size: 16,
+        // };
+        // let _hidwrite = hid::HidWriter::<'_, _, 16>::new(
+        //     &mut builder,
+        //     HID_STATE.init(hid::State::new()),
+        //     config,
+        // );
         let usb = builder.build();
 
         unwrap!(spawner.spawn(usb_task(usb)));
@@ -126,7 +140,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         saadc::Saadc::new(p.SAADC, Irqs, config, channel_config)
     };
 
-    let _buzzer = {
+    let mut _buzzer = {
         let _en = gpio::Output::new(p.P1_05, Low, Standard);
         let pwm = pwm::SimplePwm::new_1ch(p.PWM1, p.P0_25);
         pwm.set_prescaler(pwm::Prescaler::Div128);
@@ -134,7 +148,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         pwm
     };
 
-    let _acc = {
+    let mut _acc = {
         let config = twim::Config::default();
         static RAM_BUFFER: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; 16]);
         let i2c = twim::Twim::new(p.TWISPI0, Irqs, p.P0_26, p.P0_27, config, RAM_BUFFER.take());
@@ -144,7 +158,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         // qma6100p
     };
 
-    let _gnss = {
+    let mut _gnss = {
         let _en = gpio::Output::new(p.P1_11, Low, Standard);
         let _vrtc_en = gpio::Output::new(p.P0_08, Low, Standard);
         let _reset = gpio::Output::new(p.P1_15, Low, Standard);
@@ -154,10 +168,10 @@ async fn main(spawner: embassy_executor::Spawner) {
         let mut config = uarte::Config::default();
         config.baudrate = uarte::Baudrate::BAUD115200;
         uarte::Uarte::new(p.UARTE1, p.P0_14, p.P0_13, Irqs, config)
-        // ag3335
+        // ag3335mn
     };
 
-    let _flash = {
+    let mut _flash = {
         let _en = gpio::Output::new(p.P1_13, Low, Standard);
         let mut config = qspi::Config::default();
         config.capacity = 8 << 20;
@@ -187,6 +201,9 @@ async fn main(spawner: embassy_executor::Spawner) {
         Timer::after_millis(1).await;
         nreset.set_high();
         let mut radio = unwrap!(lr11xx::Lr11xx::new(spi, busy).await);
+
+        let _eui = unwrap!(radio.chip_eui().await);
+
         unwrap!(radio.set_reg_mode(true).await);
 
         let en = lr11xx::ops::RfSwitch::default()
@@ -216,17 +233,17 @@ async fn main(spawner: embassy_executor::Spawner) {
             .build();
         unwrap!(radio.set_dio_as_rf_switch(cfg).await);
 
-        let cfg = lr11xx::ops::LfClkConfig::builder()
-            .with_sel(lr11xx::ops::LfClkSel::Crystal)
-            .with_wait(true)
-            .build();
-        unwrap!(radio.config_lf_clock(cfg).await);
-
         let cfg = lr11xx::ops::TcxoMode::builder()
             .with_delay(u24::new(164))
             .with_tune(lr11xx::ops::TcxoTune::V3p0)
             .build();
         unwrap!(radio.set_tcxo_mode(cfg).await);
+
+        let cfg = lr11xx::ops::LfClkConfig::builder()
+            .with_sel(lr11xx::ops::LfClkSel::Crystal)
+            .with_wait(true)
+            .build();
+        unwrap!(radio.config_lf_clock(cfg).await);
 
         unwrap!(radio.clear_errors().await);
 
@@ -240,112 +257,130 @@ async fn main(spawner: embassy_executor::Spawner) {
             .build();
         unwrap!(radio.calibrate(cfg).await);
 
-        unwrap!(radio.set_packet_type(lr11xx::ops::PacketType::Gfsk).await);
-        unwrap!(radio.set_rf_frequency(868_000_000).await);
-        unwrap!(radio.calib_image(lr11xx::ops::Band::Ism863_870).await);
+        unwrap!(radio.errors().await);
+        unwrap!(radio.clear_errors().await);
+        unwrap!(radio.clear_irq(lr11xx::ops::Interrupt::ALL).await);
 
-        let cfg = lr11xx::ops::GfskModulation::builder()
-            .with_fdev(0)
-            .with_bandwidth(lr11xx::ops::GfskBandwidth::Hz234300)
-            .with_shape(lr11xx::ops::GfskShape::None)
-            .with_bitrate(u31::new(0))
-            .with_fractional(false)
-            .build();
-        unwrap!(radio.set_gfsk_modulation(cfg).await);
-
-        let cfg = lr11xx::ops::GfskPacket::builder()
-            .with_preamble_length_tx(0)
-            .with_preamble_detect(0)
-            .with_sync_word_len(0)
-            .with_addr_filter(lr11xx::ops::AddressFilter::None)
-            .with_packet_type(lr11xx::ops::GfskPacketType::Known)
-            .with_payload_len(0)
-            .with_crc_type(lr11xx::ops::CrcType::Off)
-            .with_whitening(false)
-            .build();
-        unwrap!(radio.set_gfsk_packet(cfg).await);
-
-        // Configure the chip to be controlled manually
-        unwrap!(
-            radio
-                .write_regmem_mask32(0x00F20214, 0x00080000, 0x00080000)
-                .await
-        );
-        unwrap!(
-            radio
-                .write_regmem_mask32(0x00F20230, 0x71110000, 0x71100000)
-                .await
-        );
+        unwrap!(radio.set_packet_type(lr11xx::ops::PacketType::LoRa).await);
 
         let freq = 868_000_000;
-        let cfg = if freq <= 600_000_000 {
-            lr11xx::ops::RssiCalibration::builder()
-                .with_gain_offset(0)
-                .with_g4(lr11xx::ops::RssiGain::P2dB0)
-                .with_g5(lr11xx::ops::RssiGain::P2dB0)
-                .with_g6(lr11xx::ops::RssiGain::P0dB5)
-                .with_g7(lr11xx::ops::RssiGain::P1dB5)
-                .with_g8(lr11xx::ops::RssiGain::Zero)
-                .with_g9(lr11xx::ops::RssiGain::N1dB0)
-                .with_g10(lr11xx::ops::RssiGain::N2dB0)
-                .with_g11(lr11xx::ops::RssiGain::N2dB0)
-                .with_g12(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp1(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp2(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp3(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp4(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp5(lr11xx::ops::RssiGain::P1dB5)
-                .with_g13hp6(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp7(lr11xx::ops::RssiGain::P3dB0)
-                .build()
-        } else if freq <= 2_000_000_000 {
-            lr11xx::ops::RssiCalibration::builder()
-                .with_gain_offset(2018)
-                .with_g4(lr11xx::ops::RssiGain::N1dB0)
-                .with_g5(lr11xx::ops::RssiGain::N2dB0)
-                .with_g6(lr11xx::ops::RssiGain::P1dB5)
-                .with_g7(lr11xx::ops::RssiGain::P2dB0)
-                .with_g8(lr11xx::ops::RssiGain::P3dB0)
-                .with_g9(lr11xx::ops::RssiGain::P2dB0)
-                .with_g10(lr11xx::ops::RssiGain::P3dB0)
-                .with_g11(lr11xx::ops::RssiGain::P3dB5)
-                .with_g12(lr11xx::ops::RssiGain::N4dB0)
-                .with_g13(lr11xx::ops::RssiGain::N3dB5)
-                .with_g13hp1(lr11xx::ops::RssiGain::N2dB0)
-                .with_g13hp2(lr11xx::ops::RssiGain::N4dB0)
-                .with_g13hp3(lr11xx::ops::RssiGain::N2dB0)
-                .with_g13hp4(lr11xx::ops::RssiGain::N2dB0)
-                .with_g13hp5(lr11xx::ops::RssiGain::N1dB0)
-                .with_g13hp6(lr11xx::ops::RssiGain::N2dB0)
-                .with_g13hp7(lr11xx::ops::RssiGain::N3dB5)
-                .build()
-        } else {
-            lr11xx::ops::RssiCalibration::builder()
-                .with_gain_offset(0)
-                .with_g4(lr11xx::ops::RssiGain::P2dB5)
-                .with_g5(lr11xx::ops::RssiGain::P2dB0)
-                .with_g6(lr11xx::ops::RssiGain::P1dB5)
-                .with_g7(lr11xx::ops::RssiGain::P2dB0)
-                .with_g8(lr11xx::ops::RssiGain::P1dB0)
-                .with_g9(lr11xx::ops::RssiGain::P1dB5)
-                .with_g10(lr11xx::ops::RssiGain::P1dB0)
-                .with_g11(lr11xx::ops::RssiGain::P1dB0)
-                .with_g12(lr11xx::ops::RssiGain::N4dB0)
-                .with_g13(lr11xx::ops::RssiGain::P3dB5)
-                .with_g13hp1(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp2(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp3(lr11xx::ops::RssiGain::P2dB5)
-                .with_g13hp4(lr11xx::ops::RssiGain::P2dB5)
-                .with_g13hp5(lr11xx::ops::RssiGain::P2dB0)
-                .with_g13hp6(lr11xx::ops::RssiGain::P3dB0)
-                .with_g13hp7(lr11xx::ops::RssiGain::P3dB0)
-                .build()
+        unwrap!(radio.set_rf_frequency(freq).await);
+        let cfg = {
+            use lr11xx::ops::RssiGain::*;
+            if freq <= 600_000_000 {
+                lr11xx::ops::RssiCalibration::builder()
+                    .with_gain_offset(0)
+                    .with_g4(P2dB0)
+                    .with_g5(P2dB0)
+                    .with_g6(P0dB5)
+                    .with_g7(P1dB5)
+                    .with_g8(Zero)
+                    .with_g9(N1dB0)
+                    .with_g10(N2dB0)
+                    .with_g11(N2dB0)
+                    .with_g12(P3dB0)
+                    .with_g13(P3dB0)
+                    .with_g13hp1(P3dB0)
+                    .with_g13hp2(P3dB0)
+                    .with_g13hp3(P3dB0)
+                    .with_g13hp4(P3dB0)
+                    .with_g13hp5(P1dB5)
+                    .with_g13hp6(P3dB0)
+                    .with_g13hp7(P3dB0)
+                    .build()
+            } else if freq <= 2_000_000_000 {
+                lr11xx::ops::RssiCalibration::builder()
+                    .with_gain_offset(2018)
+                    .with_g4(N1dB0)
+                    .with_g5(N2dB0)
+                    .with_g6(P1dB5)
+                    .with_g7(P2dB0)
+                    .with_g8(P3dB0)
+                    .with_g9(P2dB0)
+                    .with_g10(P3dB0)
+                    .with_g11(P3dB5)
+                    .with_g12(N4dB0)
+                    .with_g13(N3dB5)
+                    .with_g13hp1(N2dB0)
+                    .with_g13hp2(N4dB0)
+                    .with_g13hp3(N2dB0)
+                    .with_g13hp4(N2dB0)
+                    .with_g13hp5(N1dB0)
+                    .with_g13hp6(N2dB0)
+                    .with_g13hp7(N3dB5)
+                    .build()
+            } else {
+                lr11xx::ops::RssiCalibration::builder()
+                    .with_gain_offset(0)
+                    .with_g4(P2dB5)
+                    .with_g5(P2dB0)
+                    .with_g6(P1dB5)
+                    .with_g7(P2dB0)
+                    .with_g8(P1dB0)
+                    .with_g9(P1dB5)
+                    .with_g10(P1dB0)
+                    .with_g11(P1dB0)
+                    .with_g12(N4dB0)
+                    .with_g13(P3dB5)
+                    .with_g13hp1(P3dB0)
+                    .with_g13hp2(P3dB0)
+                    .with_g13hp3(P2dB5)
+                    .with_g13hp4(P2dB5)
+                    .with_g13hp5(P2dB0)
+                    .with_g13hp6(P3dB0)
+                    .with_g13hp7(P3dB0)
+                    .build()
+            }
         };
         unwrap!(radio.set_rssi_calibration(cfg).await);
+        let cfg = lr11xx::ops::Band::Other(freq..freq);
+        unwrap!(radio.calib_image(cfg).await);
+        let cfg = lr11xx::ops::PaConfig::default().with_hp(false);
+        unwrap!(radio.set_pa_config(cfg).await);
+        let cfg = lr11xx::ops::TxParams::builder()
+            .with_ramp_time(Default::default())
+            .with_tx_power(14)
+            .build();
+        unwrap!(radio.set_tx_params(cfg).await);
+        let cfg = lr11xx::ops::FallbackMode::default();
+        unwrap!(radio.set_rx_tx_fallback_mode(cfg).await);
+        unwrap!(radio.set_rx_boosted(false).await);
+        let cfg = lr11xx::ops::LoRaModulation::builder()
+            .with_sf(lr11xx::ops::SpreadingFactor::SF7)
+            .with_bwl(lr11xx::ops::LoRaBandwidth::KHz125)
+            .with_cr(lr11xx::ops::CodingRate::Short45)
+            .with_low_data_rate_optimize(true)
+            .build();
+        unwrap!(radio.set_lora_modulation(cfg).await);
+        let cfg = lr11xx::ops::LoRaPacket::builder()
+            .with_preamble_length(8)
+            .with_header_implicit(false)
+            .with_payload_length(7)
+            .with_crc(false)
+            .with_invert_iq(false)
+            .build();
+        unwrap!(radio.set_lora_packet(cfg).await);
+        unwrap!(radio.set_lora_sync_word(0x12).await);
+
+        for freq in (865_000_000..=868_000_000).step_by(200_000) {
+            unwrap!(radio.set_rf_frequency(freq).await);
+            unwrap!(radio.set_rx(u24::MAX).await); // continuous
+            Timer::after_millis(1).await; // T_SET_RX_TO_VALID_RSSI
+            let mut levels = [0u8; 32];
+            for _ in 0..100 {
+                Timer::after_micros(800).await; // stable RSSI
+                let q = unwrap!(radio.rssi_inst().await) as i32; // -0.5 dBm
+                let q = (((256 - q) / 4) as usize).max(0).min(levels.len() - 1);
+                levels[q] += 1;
+            }
+            unwrap!(radio.standby(true).await);
+            info!("{}: {}", freq, levels);
+        }
 
         radio
     };
+
+    panic!();
 
     let mut old = false;
     loop {
@@ -365,8 +400,6 @@ async fn main(spawner: embassy_executor::Spawner) {
         }
         old = new;
     }
-
-    //
 }
 
 type MyDriver = usb::Driver<'static, HardwareVbusDetect>;
