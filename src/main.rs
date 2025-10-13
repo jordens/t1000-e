@@ -17,7 +17,7 @@ use embassy_nrf::{
     usb::{self, vbus_detect::HardwareVbusDetect},
 };
 use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
-use embassy_time::Timer;
+use embassy_time::{Duration, Timer};
 use embassy_usb::{
     UsbDevice,
     class::cdc_acm::{self, CdcAcmClass},
@@ -25,6 +25,8 @@ use embassy_usb::{
 };
 use portable_atomic::AtomicU64;
 use static_cell::{ConstStaticCell, StaticCell};
+
+mod debounce;
 
 bind_interrupts!(struct Irqs {
     UARTE0 => uarte::InterruptHandler<peripherals::UARTE0>;
@@ -118,7 +120,10 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     let mut led_green = gpio::Output::new(p.P0_24, Low, Standard);
     let mut _led_red = gpio::Output::new(p.P0_03, Low, Standard); // NC?
-    let button = gpio::Input::new(p.P0_06, Pull::Down);
+    let mut button = debounce::Debounce::new(
+        gpio::Input::new(p.P0_06, Pull::Down),
+        Duration::from_millis(20),
+    );
 
     #[cfg(debug_assertions)]
     let mut _debug = {
@@ -380,16 +385,14 @@ async fn main(spawner: embassy_executor::Spawner) {
         radio
     };
 
-    panic!();
+    // panic!();
 
-    let mut old = false;
     loop {
         led_green.set_high();
         Timer::after_millis(200).await;
         led_green.set_low();
         Timer::after_millis(200).await;
-        let new = button.is_high();
-        if new && !old {
+        if button.debounce().await == gpio::Level::High {
             let _ = radio.status().await;
             let (status, interrupt) = unwrap!(radio.status().await);
             info!("status {}", status);
@@ -398,7 +401,6 @@ async fn main(spawner: embassy_executor::Spawner) {
             // info!("temp {}", unwrap!(radio.temp().await));
             // info!("vbat {}", unwrap!(radio.vbat().await));
         }
-        old = new;
     }
 }
 
