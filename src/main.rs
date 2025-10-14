@@ -32,6 +32,8 @@ use embassy_usb::{
 use portable_atomic::AtomicU64;
 use static_cell::{ConstStaticCell, StaticCell};
 
+use crate::debounce::{Classify, Debounce, Press};
+
 mod debounce;
 
 bind_interrupts!(struct Irqs {
@@ -126,10 +128,7 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     let mut led_green = gpio::Output::new(p.P0_24, Low, Standard);
     let mut _led_red = gpio::Output::new(p.P0_03, Low, Standard); // NC?
-    let mut button = debounce::Debounce::new(
-        gpio::Input::new(p.P0_06, Pull::Down),
-        Duration::from_millis(20),
-    );
+    let mut button = gpio::Input::new(p.P0_06, Pull::Down);
 
     #[cfg(debug_assertions)]
     let mut _debug = {
@@ -349,7 +348,9 @@ async fn main(spawner: embassy_executor::Spawner) {
     unwrap!(spawner.spawn(led_task(led_green)));
     unwrap!(spawner.spawn(radio_task(radio)));
 
-    loop {}
+    loop {
+        Timer::after_secs(10).await;
+    }
 }
 
 enum RadioEvent {
@@ -423,7 +424,7 @@ async fn radio_task(
                     for _ in 0..100 {
                         Timer::after_micros(800).await; // stable RSSI
                         let q = unwrap!(radio.rssi_inst().await) as i32; // -0.5 dBm
-                        let q = (((256 - q) / 4) as usize).max(0).min(levels.len() - 1);
+                        let q = (((216 - q) / 4) as usize).max(0).min(levels.len() - 1);
                         levels[q] += 1;
                     }
                     unwrap!(radio.standby(true).await);
@@ -438,35 +439,28 @@ async fn radio_task(
 async fn led_task(mut led_green: gpio::Output<'static>) {
     loop {
         led_green.set_high();
-        Timer::after_millis(10).await;
+        Timer::after_millis(5).await;
         led_green.set_low();
-        Timer::after_millis(490).await;
+        Timer::after_millis(995).await;
     }
 }
 
 #[embassy_executor::task]
-async fn button_task(mut btn: debounce::Debounce<'static>) {
+async fn button_task(btn: gpio::Input<'static>) {
+    let mut b = Classify::new(
+        Debounce::new(btn, Duration::from_millis(30)),
+        Duration::from_millis(300),
+        Duration::from_millis(3000),
+    );
     loop {
-        btn.debounce().await; // press
-        let start = Instant::now();
-        if with_deadline(start + Duration::from_secs(1), btn.debounce())
-            .await
-            .is_ok()
-        {
-            // < 1s
-            RADIO.send(RadioEvent::Info).await;
-        } else if with_deadline(start + Duration::from_secs(5), btn.debounce())
-            .await
-            .is_ok()
-        {
-            // < 5s
-            RADIO.send(RadioEvent::Rssi).await;
-        } else {
-            // > 5s
-            btn.debounce().await;
-            panic!("Off");
-        }
-        info!("Button pressed for: {}ms", start.elapsed().as_millis());
+        match b.next().await {
+            Press::Short(1) => RADIO.try_send(RadioEvent::Info).ok(),
+            Press::Short(2) => RADIO.try_send(RadioEvent::Rssi).ok(),
+            Press::VeryLong => {
+                panic!();
+            }
+            _ => Some(()),
+        };
     }
 }
 

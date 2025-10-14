@@ -28,13 +28,14 @@ embassy-nrf = { version = "0.8.0", features = [
     "nfc-pins-as-gpio",
 ] }
 embedded-hal = { version = "1.0", features = ["defmt-03"] }
-# embedded-hal-async = { version = "1.0" }
-embedded-hal-bus = { version = "0.3", features = ["async"] }
+embedded-hal-async = { version = "1.0.0", features = [
+    "defmt-03",
+] }
+embedded-hal-bus = { version = "0.3", features = ["async", "defmt-03"] }
 # embedded-io = { version = "0.6.0", features = ["defmt-03"] }
 # embedded-io-async = { version = "0.6.1", features = ["defmt-03"] }
 embassy-usb = { version = "0.5.1", features = ["defmt"] }
 defmt = "1.0.1"
-defmtusb = { path = "../defmtusb" }
 static_cell = { version = "2" }
 cortex-m = { version = "0.7.6", features = [
     "inline-asm",
@@ -44,6 +45,7 @@ cortex-m-rt = "0.7.0"
 portable-atomic = "1"
 arbitrary-int = { version = "1.3.0", features = ["defmt", "hint"] }
 lr11xx = { path = "../lr11xx" }
+defmtusb = { path = "../defmtusb" }
 
 [profile.release]
 opt-level = "s"
