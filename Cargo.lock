@@ -715,6 +715,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qma6100p"
+version = "0.1.0"
+dependencies = [
+ "arbitrary-int",
+ "bitbybit",
+ "defmt 1.0.1",
+ "embedded-hal-async",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.41"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -861,6 +871,7 @@ dependencies = [
  "embedded-hal-bus",
  "lr11xx",
  "portable-atomic",
+ "qma6100p",
  "static_cell",
 ]
 

@@ -1,12 +1,11 @@
-use embassy_nrf::gpio::{Input, Level};
+use embassy_nrf::gpio::Input;
 use embassy_time::{Duration, Instant, Timer, with_deadline};
-use embedded_hal::digital::ErrorType;
-use embedded_hal_async::digital::Wait;
 
 /// Debounced and deglitched input
 ///
 /// Suppresses multiple triggers due to bouncing within duration
 /// Suppresses false triggers due to pulses that don't meet minimum duration
+/// Design note: wait_for_*edge are no good due to race conditions
 pub struct Debounce<'a> {
     input: Input<'a>,
     debounce: Duration,
@@ -35,38 +34,6 @@ impl<'a> Debounce<'a> {
             Timer::after(self.debounce).await;
             if self.input.is_low() {
                 return;
-            }
-        }
-    }
-
-    pub async fn wait_for_rising_edge(&mut self) {
-        loop {
-            self.input.wait_for_rising_edge().await;
-            Timer::after(self.debounce).await;
-            if self.input.is_high() {
-                return;
-            }
-        }
-    }
-
-    pub async fn wait_for_falling_edge(&mut self) {
-        loop {
-            self.input.wait_for_falling_edge().await;
-            Timer::after(self.debounce).await;
-            if self.input.is_low() {
-                return;
-            }
-        }
-    }
-
-    pub async fn wait_for_any_edge(&mut self) -> Level {
-        loop {
-            let l1 = self.input.get_level();
-            self.input.wait_for_any_edge().await;
-            Timer::after(self.debounce).await;
-            let l2 = self.input.get_level();
-            if l1 != l2 {
-                return l2;
             }
         }
     }
@@ -127,7 +94,7 @@ impl<'a> Classify<'a> {
             } else {
                 break Press::VeryLong;
             }
-            if let Some(l) = self.input.low(self.long).await {
+            if let Some(_l) = self.input.low(self.long).await {
                 continue;
             } else {
                 break Press::Short(short);

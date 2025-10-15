@@ -23,13 +23,14 @@ use embassy_sync::{
     },
     channel::Channel,
 };
-use embassy_time::{Duration, Instant, Timer, with_deadline};
+use embassy_time::{Duration, Timer};
 use embassy_usb::{
     UsbDevice,
     class::cdc_acm::{self, CdcAcmClass},
     driver::EndpointError,
 };
 use portable_atomic::AtomicU64;
+use qma6100p::Qma6100p;
 use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::debounce::{Classify, Debounce, Press};
@@ -126,9 +127,9 @@ async fn main(spawner: embassy_executor::Spawner) {
         unwrap!(spawner.spawn(defmt_forward_task(trace)));
     }
 
-    let mut led_green = gpio::Output::new(p.P0_24, Low, Standard);
+    let led_green = gpio::Output::new(p.P0_24, Low, Standard);
     let mut _led_red = gpio::Output::new(p.P0_03, Low, Standard); // NC?
-    let mut button = gpio::Input::new(p.P0_06, Pull::Down);
+    let button = gpio::Input::new(p.P0_06, Pull::Down);
 
     #[cfg(debug_assertions)]
     let mut _debug = {
@@ -162,9 +163,33 @@ async fn main(spawner: embassy_executor::Spawner) {
         let config = twim::Config::default();
         static RAM_BUFFER: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; 16]);
         let i2c = twim::Twim::new(p.TWISPI0, Irqs, p.P0_26, p.P0_27, config, RAM_BUFFER.take());
-        let _en = gpio::Output::new(p.P1_07, Low, Standard);
-        let _int1 = gpio::Input::new(p.P1_02, Pull::None);
-        i2c
+        let mut en = gpio::Output::new(p.P1_07, Low, Standard);
+        let _int1 = gpio::Input::new(p.P1_02, Pull::Up);
+        en.set_high();
+        Timer::after_millis(10).await; // Tstart
+        let mut acc = unwrap!(Qma6100p::new(i2c, qma6100p::Address::Gnd.into()).await);
+        unwrap!(acc.set_active(true).await);
+        let cfg = unwrap!(acc.fsr().await);
+        unwrap!(acc.set_fsr(cfg.with_range(qma6100p::Range::G2)).await);
+        let cfg = unwrap!(acc.int_pin_cfg().await);
+        unwrap!(acc.set_int_pin_cfg(cfg.with_open_drain(0, true)).await);
+        let cfg = unwrap!(acc.int_cfg().await);
+        unwrap!(acc.set_int_cfg(cfg.with_latch(true)).await);
+        let cfg = unwrap!(acc.int_en().await);
+        unwrap!(
+            acc.set_int_en(
+                cfg.with_any_mot(0, true)
+                    .with_any_mot(1, true)
+                    .with_any_mot(2, true)
+            )
+            .await
+        );
+        let mut cfg = unwrap!(acc.int_map().await);
+        cfg[0].set_any_mot(true);
+        unwrap!(acc.set_int_map(cfg).await);
+        info!("{}", unwrap!(acc.data().await));
+        en.set_low();
+        acc
         // qma6100p
     };
 
@@ -231,7 +256,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         let tx_hp = lr11xx::ops::RfSwitch::default()
             .with_rfsw1(true)
             .with_rfsw3(true);
-        let gnss = lr11xx::ops::RfSwitch::default().with_rfsw1(true);
+        let gnss = lr11xx::ops::RfSwitch::default().with_rfsw2(true);
         let cfg = lr11xx::ops::RfSwitchConfig::builder()
             .with_enable(en)
             .with_standby(Default::default())
