@@ -3,7 +3,7 @@
 
 use core::cell::RefCell;
 
-use arbitrary_int::{Number, u24};
+use arbitrary_int::{Number, u4, u24};
 use defmt::{info, panic, unwrap};
 use embassy_nrf::{
     bind_interrupts,
@@ -68,9 +68,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         rtc.enable_interrupt(rtc::Interrupt::Overflow, true);
         rtc.enable_event(embassy_nrf::rtc::Interrupt::Overflow);
         rtc.enable();
-        RTC.lock(|r| {
-            *r.borrow_mut() = Some(rtc);
-        });
+        RTC.lock(|r| r.borrow_mut().replace(rtc));
     }
 
     let charger_detect = gpio::Input::new(p.P0_05, Pull::None);
@@ -90,10 +88,10 @@ async fn main(spawner: embassy_executor::Spawner) {
         config.max_power = 200;
         config.max_packet_size_0 = 64;
 
-        static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
-        static BOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; 256]);
-        static MSOS_DESC: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
-        static CONTROL_BUF: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; 128]);
+        static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; _]);
+        static BOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; _]);
+        static MSOS_DESC: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; _]);
+        static CONTROL_BUF: ConstStaticCell<[u8; 128]> = ConstStaticCell::new([0; _]);
         let mut builder = embassy_usb::Builder::new(
             driver,
             config,
@@ -159,38 +157,33 @@ async fn main(spawner: embassy_executor::Spawner) {
         pwm
     };
 
-    let mut _acc = {
+    let mut acc = {
         let config = twim::Config::default();
-        static RAM_BUFFER: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; 16]);
-        let i2c = twim::Twim::new(p.TWISPI0, Irqs, p.P0_26, p.P0_27, config, RAM_BUFFER.take());
-        let mut en = gpio::Output::new(p.P1_07, Low, Standard);
-        let _int1 = gpio::Input::new(p.P1_02, Pull::Up);
-        en.set_high();
+        static TX_RAM_BUFFER: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; _]);
+        let int1 = gpio::Input::new(p.P1_02, Pull::Up);
+        let _en = gpio::Output::new(p.P1_07, High, Standard);
         Timer::after_millis(10).await; // Tstart
-        let mut acc = unwrap!(Qma6100p::new(i2c, qma6100p::Address::Gnd.into()).await);
-        unwrap!(acc.set_active(true).await);
-        let cfg = unwrap!(acc.fsr().await);
-        unwrap!(acc.set_fsr(cfg.with_range(qma6100p::Range::G2)).await);
-        let cfg = unwrap!(acc.int_pin_cfg().await);
-        unwrap!(acc.set_int_pin_cfg(cfg.with_open_drain(0, true)).await);
-        let cfg = unwrap!(acc.int_cfg().await);
-        unwrap!(acc.set_int_cfg(cfg.with_latch(true)).await);
-        let cfg = unwrap!(acc.int_en().await);
-        unwrap!(
-            acc.set_int_en(
-                cfg.with_any_mot(0, true)
-                    .with_any_mot(1, true)
-                    .with_any_mot(2, true)
-            )
-            .await
+        let i2c = twim::Twim::new(
+            p.TWISPI0,
+            Irqs,
+            p.P0_26,
+            p.P0_27,
+            config,
+            TX_RAM_BUFFER.take(),
         );
-        let mut cfg = unwrap!(acc.int_map().await);
-        cfg[0].set_any_mot(true);
-        unwrap!(acc.set_int_map(cfg).await);
-        info!("{}", unwrap!(acc.data().await));
-        en.set_low();
-        acc
-        // qma6100p
+        let mut acc = Qma6100p::new(i2c, qma6100p::Address::Low.into());
+        unwrap!(acc.set_soft_reset(true).await);
+        Timer::after_millis(5).await;
+        unwrap!(acc.set_soft_reset(false).await);
+        Timer::after_millis(10).await;
+        defmt::assert_eq!(acc.chip_id().await, Ok(qma6100p::QMA6100P_CHIP_ID));
+        unwrap!(acc.set_pm(qma6100p::Pm::default().with_active(true)).await);
+        let cfg = qma6100p::Pm::default()
+            .with_active(true)
+            .with_mclk_sel(u4::new(4));
+        unwrap!(acc.set_pm(cfg).await);
+        unwrap!(acc.magic().await);
+        (acc, int1)
     };
 
     let mut _gnss = {
@@ -233,11 +226,14 @@ async fn main(spawner: embassy_executor::Spawner) {
         let busy = gpio::Input::new(p.P0_07, Pull::None);
         let _dio9 = gpio::Input::new(p.P1_01, Pull::Down); // irq
         let mut nreset = gpio::Output::new(p.P1_10, Low, Standard);
+        //info!("ACC ID A {}", unwrap!(acc.0.chip_id().await));
         Timer::after_millis(1).await;
+        // info!("ACC ID B {}", unwrap!(acc.0.chip_id().await));
         nreset.set_high();
         let mut radio = unwrap!(lr11xx::Lr11xx::new(spi, busy).await);
 
-        let _eui = unwrap!(radio.chip_eui().await);
+        let eui = unwrap!(radio.chip_eui().await);
+        info!("Radio EUI: {:x}", eui);
 
         unwrap!(radio.set_reg_mode(true).await);
 
@@ -270,8 +266,8 @@ async fn main(spawner: embassy_executor::Spawner) {
 
         let cfg = lr11xx::ops::TcxoMode::builder()
             .with_delay(u24::new(164))
-            .with_tune(lr11xx::ops::TcxoTune::V3p0)
-            .build();
+            .with_tune(lr11xx::ops::TcxoTune::V1p6)
+            .build(); // V3p0?
         unwrap!(radio.set_tcxo_mode(cfg).await);
 
         let cfg = lr11xx::ops::LfClkConfig::builder()
@@ -369,12 +365,16 @@ async fn main(spawner: embassy_executor::Spawner) {
         radio
     };
 
-    unwrap!(spawner.spawn(button_task(button)));
-    unwrap!(spawner.spawn(led_task(led_green)));
-    unwrap!(spawner.spawn(radio_task(radio)));
+    embassy_futures::join::join4(
+        button_task(button),
+        led_task(led_green),
+        radio_task(radio),
+        acc_task(acc),
+    )
+    .await;
 
     loop {
-        Timer::after_secs(10).await;
+        panic!()
     }
 }
 
@@ -385,7 +385,7 @@ enum RadioEvent {
 
 static RADIO: Channel<ThreadModeRawMutex, RadioEvent, 1> = Channel::new();
 
-#[embassy_executor::task]
+// #[embassy_executor::task]
 async fn radio_task(
     mut radio: lr11xx::Lr11xx<
         embedded_hal_bus::spi::ExclusiveDevice<
@@ -401,9 +401,8 @@ async fn radio_task(
             RadioEvent::Info => {
                 let _ = radio.status().await;
                 let (status, interrupt) = unwrap!(radio.status().await);
-                info!("status {}", status);
-                info!("status {}", interrupt);
-                info!("errors {}", unwrap!(radio.errors().await));
+                info!("{}", status);
+                info!("{} {}", interrupt, unwrap!(radio.errors().await));
                 // info!("temp {}", unwrap!(radio.temp().await));
                 // info!("vbat {}", unwrap!(radio.vbat().await));
             }
@@ -460,7 +459,48 @@ async fn radio_task(
     }
 }
 
-#[embassy_executor::task]
+enum AccEvent {
+    Info,
+}
+
+static ACC: Channel<ThreadModeRawMutex, AccEvent, 1> = Channel::new();
+
+async fn acc_task(acc: (Qma6100p<twim::Twim<'static>>, gpio::Input<'static>)) {
+    let (mut acc, mut int) = acc;
+    info!("ACC start");
+    // unwrap!(acc.soft_reset().await);
+    info!("ACC ID {}", unwrap!(acc.chip_id().await));
+    info!("ACC 1");
+    let cfg = qma6100p::Fsr::default().with_range(qma6100p::Range::G32);
+    unwrap!(acc.set_fsr(cfg).await);
+    let cfg = qma6100p::IntPinCfg::default()
+        .with_active_high(0, false)
+        .with_open_drain(0, true);
+    unwrap!(acc.set_int_pin_cfg(cfg).await);
+    let cfg = qma6100p::IntCfg::default()
+        .with_latch(true)
+        .with_rd_clr(true);
+    unwrap!(acc.set_int_cfg(cfg).await);
+    let cfg = qma6100p::IntEn::default()
+        .with_any_mot(0, true)
+        .with_any_mot(1, true)
+        .with_any_mot(2, true);
+    unwrap!(acc.set_int_en(cfg).await);
+    let cfg = qma6100p::IntMap::default().with_any_mot(true);
+    unwrap!(acc.set_int_map(qma6100p::IntIdx::Int1, cfg).await);
+    info!("ACC ready");
+    loop {
+        // int.wait_for_high().await;
+        // int.wait_for_low().await;
+        match ACC.receive().await {
+            AccEvent::Info => {
+                info!("acc event {:x}", unwrap!(acc.int_st().await).raw_value());
+                info!("acc event {}", unwrap!(acc.data().await));
+            }
+        }
+    }
+}
+
 async fn led_task(mut led_green: gpio::Output<'static>) {
     loop {
         led_green.set_high();
@@ -470,7 +510,6 @@ async fn led_task(mut led_green: gpio::Output<'static>) {
     }
 }
 
-#[embassy_executor::task]
 async fn button_task(btn: gpio::Input<'static>) {
     let mut b = Classify::new(
         Debounce::new(btn, Duration::from_millis(30)),
@@ -478,9 +517,12 @@ async fn button_task(btn: gpio::Input<'static>) {
         Duration::from_millis(3000),
     );
     loop {
-        match b.next().await {
+        let press = b.next().await;
+        info!("Press {}", press);
+        match press {
             Press::Short(1) => RADIO.try_send(RadioEvent::Info).ok(),
             Press::Short(2) => RADIO.try_send(RadioEvent::Rssi).ok(),
+            Press::Short(3) => ACC.try_send(AccEvent::Info).ok(),
             Press::VeryLong => {
                 panic!();
             }

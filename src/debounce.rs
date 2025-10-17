@@ -60,6 +60,7 @@ impl<'a> Debounce<'a> {
     }
 }
 
+#[derive(defmt::Format)]
 pub enum Press {
     Short(usize),
     Long,

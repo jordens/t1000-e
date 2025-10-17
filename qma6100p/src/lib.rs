@@ -6,19 +6,22 @@ use bitbybit::{bitenum, bitfield};
 use embedded_hal_async::i2c::{I2c, Operation, SevenBitAddress};
 
 #[bitenum(u8)]
-pub enum Register {
+#[allow(unused)]
+enum Register {
     ChipId = 0x00,
     Data = 0x01,
-    StepCounter = 0x07,
+    StepCounterLo = 0x07,
+    StepCounterHi = 0x0d,
     IntSt = 0x09,
     FifoSt = 0x0e,
     Fsr = 0x0f,
     Bw = 0x10,
     Pm = 0x11,
-    StepCfg = 0x12,
+    StepCfgLo = 0x12,
     IntEn = 0x16,
-    IntMap = 0x19,
-    StepCfg1 = 0x1d,
+    IntMap1 = 0x19,
+    IntMap2 = 0x1a,
+    StepCfgHi = 0x1d,
     IntPinCfg = 0x20,
     IntCfg = 0x21,
     Raise = 0x22,
@@ -27,10 +30,10 @@ pub enum Register {
     MotCfg = 0x2c,
     RstMot = 0x30,
     FifoWm = 0x31,
-    St = 0x32,
-    Internal = 0x33,
+    Selftest = 0x32,
+    NvRam = 0x33,
     Threshold = 0x34,
-    SReset = 0x36,
+    SoftReset = 0x36,
     Image = 0x37,
     FifoCfg = 0x3e,
 }
@@ -69,7 +72,7 @@ pub struct Pm {
     #[bits(4..=5, rw)]
     t_rstb_sinc_sel: u2,
     #[bit(7, rw)]
-    mode: bool,
+    active: bool,
 }
 
 #[bitfield(u8, default = 0)]
@@ -205,15 +208,74 @@ pub struct IntCfg {
     rd_clr: bool,
 }
 
+#[bitfield(u32)]
+pub struct IntSt {
+    #[bit(0, r)]
+    any_mot: [bool; 3],
+    #[bit(3, r)]
+    any_mot_sign: bool,
+    #[bit(6, r)]
+    step_flag: bool,
+    #[bit(7, r)]
+    no_mot: bool,
+    #[bit(8, r)]
+    sig_mot: bool,
+    #[bit(9, r)]
+    raise: bool,
+    #[bit(10, r)]
+    hd: bool,
+    #[bit(11, r)]
+    step: bool,
+    #[bit(12, r)]
+    t_tap: bool,
+    #[bit(13, r)]
+    d_tap: bool,
+    #[bit(14, r)]
+    sig_step: bool,
+    #[bit(15, r)]
+    s_tap: bool,
+    #[bit(16, r)]
+    q_tap: bool,
+    #[bit(17, r)]
+    ear_in: bool,
+    #[bit(20, r)]
+    data: bool,
+    #[bit(21, r)]
+    fifo_full: bool,
+    #[bit(22, r)]
+    fifo_wm: bool,
+    #[bit(23, r)]
+    fifo_or: bool,
+    #[bit(31, r)]
+    tap_sign: bool,
+}
+
 #[bitenum(u8)]
 pub enum Address {
-    Gnd = 0x12,
-    Vdd = 0x13,
+    Low = 0x12,
+    High = 0x13,
 }
 
 impl From<Address> for SevenBitAddress {
     fn from(value: Address) -> Self {
         value.raw_value()
+    }
+}
+
+pub const QMA6100P_CHIP_ID: u8 = 0x90;
+
+#[bitenum(u1, exhaustive = true)]
+pub enum IntIdx {
+    Int1 = 0,
+    Int2 = 1,
+}
+
+impl IntIdx {
+    fn map_reg(self) -> Register {
+        match self {
+            IntIdx::Int1 => Register::IntMap1,
+            IntIdx::Int2 => Register::IntMap2,
+        }
     }
 }
 
@@ -223,9 +285,8 @@ pub struct Qma6100p<I> {
 }
 
 impl<I: I2c> Qma6100p<I> {
-    pub async fn new(i2c: I, address: SevenBitAddress) -> Option<Self> {
-        let mut s = Self { i2c, address };
-        matches!(s.chip_id().await, Ok(0x90)).then_some(s)
+    pub fn new(i2c: I, address: SevenBitAddress) -> Self {
+        Self { i2c, address }
     }
 
     async fn write(&mut self, reg: Register, write: &[u8]) -> Result<(), I::Error> {
@@ -254,9 +315,9 @@ impl<I: I2c> Qma6100p<I> {
         Ok(u8::from_be_bytes(chip_id))
     }
 
-    pub async fn reset(&mut self) -> Result<(), I::Error> {
-        self.write(Register::SReset, &[0xb6]).await?;
-        self.write(Register::SReset, &[0]).await
+    pub async fn set_soft_reset(&mut self, soft_reset: bool) -> Result<(), I::Error> {
+        let magic = if soft_reset { 0xb6 } else { 0x00 };
+        self.write(Register::SoftReset, &[magic]).await
     }
 
     pub async fn data(&mut self) -> Result<Data, I::Error> {
@@ -267,9 +328,9 @@ impl<I: I2c> Qma6100p<I> {
 
     pub async fn nvm_load(&mut self) -> Result<(), I::Error> {
         let mut data = [0];
-        self.read(Register::Internal, &mut data).await?;
+        self.read(Register::NvRam, &mut data).await?;
         data[0] |= 1 << 3;
-        self.write(Register::Internal, &data).await
+        self.write(Register::NvRam, &data).await
     }
 
     pub async fn pm(&mut self) -> Result<Pm, I::Error> {
@@ -281,11 +342,6 @@ impl<I: I2c> Qma6100p<I> {
     pub async fn set_pm(&mut self, pm: Pm) -> Result<(), I::Error> {
         self.write(Register::Pm, &pm.raw_value().to_be_bytes())
             .await
-    }
-
-    pub async fn set_active(&mut self, active: bool) -> Result<(), I::Error> {
-        let pm = self.pm().await?;
-        self.set_pm(pm.with_mode(active)).await
     }
 
     pub async fn fsr(&mut self) -> Result<Fsr, I::Error> {
@@ -321,20 +377,15 @@ impl<I: I2c> Qma6100p<I> {
             .await
     }
 
-    pub async fn int_map(&mut self) -> Result<[IntMap; 2], I::Error> {
-        let mut data = [0; 4];
-        self.read(Register::IntMap, &mut data).await?;
-        Ok([
-            IntMap::new_with_raw_value(u16::from_be_bytes([data[0], data[1]])),
-            IntMap::new_with_raw_value(u16::from_be_bytes([data[2], data[3]])),
-        ])
+    pub async fn int_map(&mut self, int_idx: IntIdx) -> Result<IntMap, I::Error> {
+        let mut data = [0; 2];
+        self.read(int_idx.map_reg(), &mut data).await?;
+        Ok(IntMap::new_with_raw_value(u16::from_be_bytes(data)))
     }
 
-    pub async fn set_int_map(&mut self, int_map: [IntMap; 2]) -> Result<(), I::Error> {
-        let mut data = [0; 4];
-        data[..2].copy_from_slice(&int_map[0].raw_value.to_be_bytes());
-        data[2..].copy_from_slice(&int_map[1].raw_value.to_be_bytes());
-        self.write(Register::IntMap, &data).await
+    pub async fn set_int_map(&mut self, int_idx: IntIdx, int_map: IntMap) -> Result<(), I::Error> {
+        self.write(int_idx.map_reg(), &int_map.raw_value.to_be_bytes())
+            .await
     }
 
     pub async fn int_pin_cfg(&mut self) -> Result<IntPinCfg, I::Error> {
@@ -357,5 +408,32 @@ impl<I: I2c> Qma6100p<I> {
     pub async fn set_int_cfg(&mut self, int_cfg: IntCfg) -> Result<(), I::Error> {
         self.write(Register::IntCfg, &int_cfg.raw_value().to_be_bytes())
             .await
+    }
+
+    pub async fn int_st(&mut self) -> Result<IntSt, I::Error> {
+        let mut data = [0; 4];
+        self.read(Register::IntSt, &mut data).await?;
+        Ok(IntSt::new_with_raw_value(u32::from_be_bytes(data)))
+    }
+
+    pub async fn set_int_st(&mut self, int_st: IntSt) -> Result<(), I::Error> {
+        self.write(Register::IntSt, &int_st.raw_value().to_be_bytes())
+            .await
+    }
+
+    pub async fn magic(&mut self) -> Result<(), I::Error> {
+        for w in [
+            [0x11, 0x80],
+            [0x11, 0x84],
+            [0x4a, 0x20],
+            [0x56, 0x01],
+            [0x5f, 0x80],
+            [0x5f, 0x80],
+        ]
+        .iter()
+        {
+            self.i2c.write(self.address, w).await?;
+        }
+        Ok(())
     }
 }

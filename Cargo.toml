@@ -27,7 +27,6 @@ embassy-nrf = { version = "0.8.0", features = [
     "gpiote",
     "unstable-pac",
     "time",
-    "net-driver",
     "nfc-pins-as-gpio",
 ] }
 embedded-hal = { version = "1.0", features = ["defmt-03"] }
