@@ -565,7 +565,15 @@ async fn gpio_task(r: Gpio) {
                 Press::Short(2) => RADIO.try_send(RadioEvent::Rssi).ok(),
                 Press::Short(3) => ACC.try_send(AccEvent::Info).ok(),
                 Press::Short(_) => Some(()),
-                Press::Long => Some(()),
+                Press::Long => {
+                    // const DFU_MAGIC_SERIAL_ONLY_RESET: u8 = 0x4e;
+                    const DFU_MAGIC_UF2_RESET: u8 = 0x57;
+                    // const DFU_MAGIC_OTA_RESET: u8 = 0xA8;
+                    pac::POWER
+                        .gpregret()
+                        .write(|w| w.set_gpregret(DFU_MAGIC_UF2_RESET));
+                    cortex_m::peripheral::SCB::sys_reset();
+                }
                 Press::VeryLong => panic!(),
             };
         }
