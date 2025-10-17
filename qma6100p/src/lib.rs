@@ -285,8 +285,9 @@ pub struct Qma6100p<I> {
 }
 
 impl<I: I2c> Qma6100p<I> {
-    pub fn new(i2c: I, address: SevenBitAddress) -> Self {
-        Self { i2c, address }
+    pub async fn new(i2c: I, address: SevenBitAddress) -> Option<Self> {
+        let mut s = Self { i2c, address };
+        matches!(s.chip_id().await, Ok(QMA6100P_CHIP_ID)).then_some(s)
     }
 
     async fn write(&mut self, reg: Register, write: &[u8]) -> Result<(), I::Error> {
