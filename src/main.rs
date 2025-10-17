@@ -120,9 +120,9 @@ async fn main(spawner: embassy_executor::Spawner) {
         // );
         let usb = builder.build();
 
-        unwrap!(spawner.spawn(usb_task(usb)));
+        spawner.spawn(unwrap!(usb_task(usb)));
         // unwrap!(spawner.spawn(echo_task(serial)));
-        unwrap!(spawner.spawn(defmt_forward_task(trace)));
+        spawner.spawn(unwrap!(defmt_forward_task(trace)));
     }
 
     let led_green = gpio::Output::new(p.P0_24, Low, Standard);
