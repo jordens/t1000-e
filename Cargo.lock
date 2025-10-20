@@ -656,6 +656,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
 
 [[package]]
+name = "nmea0183"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e55ec95816179f517fa9991508b87f9d1cce7e1e8574449f6802489abf4dc46c"
+
+[[package]]
 name = "nrf-pac"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -874,6 +880,7 @@ dependencies = [
  "embedded-hal-async",
  "embedded-hal-bus",
  "lr11xx",
+ "nmea0183",
  "portable-atomic",
  "qma6100p",
  "static_cell",

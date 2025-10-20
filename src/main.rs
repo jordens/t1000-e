@@ -5,10 +5,10 @@ use core::cell::RefCell;
 
 use arbitrary_int::{Number, u4, u24};
 use assign_resources::assign_resources;
-use defmt::{assert_eq, info, panic, unwrap};
+use defmt::{assert_eq, expect, info, panic, unwrap};
 use embassy_futures::select::{Either, select};
 use embassy_nrf::{
-    Peri, bind_interrupts,
+    Peri, bind_interrupts, buffered_uarte,
     gpio::{
         self,
         Level::{High, Low},
@@ -77,6 +77,10 @@ assign_resources! {
         rx: P0_14,
         tx: P0_13,
         uart: UARTE1,
+        timer: TIMER0,
+        ppi0: PPI_CH0,
+        ppi1: PPI_CH1,
+        ppig: PPI_GROUP0,
     }
     debug: Debug {
         uart: UARTE0,
@@ -107,7 +111,7 @@ assign_resources! {
 
 bind_interrupts!(struct Irq {
     UARTE0 => uarte::InterruptHandler<peripherals::UARTE0>;
-    UARTE1 => uarte::InterruptHandler<peripherals::UARTE1>;
+    UARTE1 => buffered_uarte::InterruptHandler<peripherals::UARTE1>;
     SPI2 => spim::InterruptHandler<peripherals::SPI2>;
     TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
     SAADC => saadc::InterruptHandler;
@@ -528,8 +532,34 @@ async fn gnss(r: Gnss) {
     let _rtc_int = gpio::Output::new(r.rtc_int, Low, Standard);
     let mut config = uarte::Config::default();
     config.baudrate = uarte::Baudrate::BAUD115200;
-    let mut _uart = uarte::Uarte::new(r.uart, r.rx, r.tx, Irq, config);
+    static RX_BUFFER: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; _]);
+    static TX_BUFFER: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; _]);
+    let mut uart = buffered_uarte::BufferedUarte::new(
+        r.uart,
+        r.timer,
+        r.ppi0,
+        r.ppi1,
+        r.ppig,
+        r.rx,
+        r.tx,
+        Irq,
+        config,
+        RX_BUFFER.take(),
+        TX_BUFFER.take(),
+    );
     // ag3335mn
+    let mut buf = [0; 128];
+    let mut nmea = nmea0183::Parser::new();
+    loop {
+        let len = unwrap!(uart.read(&mut buf).await);
+        // let sentence = expect!(core::str::from_utf8(&buf[..len]), "str");
+        for msg in nmea.parse_from_bytes(&buf[..len]) {
+            info!("{}", defmt::Debug2Format(&msg));
+        }
+
+        //expect!(nmea.parse(sentence), "nmea");
+        //info!("NMEA {}", &nmea);
+    }
 }
 
 async fn gpio_task(r: Gpio) {
@@ -542,25 +572,25 @@ async fn gpio_task(r: Gpio) {
     );
 
     let mut buzzer_en = gpio::Output::new(r.buzzer_en, Low, Standard);
-    // buzzer_en.persist();
-
     let mut config = pwm::Config::default();
     config.prescaler = pwm::Prescaler::Div128; // 128/16 MHz = 8 µs
     config.sequence_load = pwm::SequenceLoad::Waveform; // ch0, ch1, ch2, period
     let mut seq_cfg = pwm::SequenceConfig::default();
-    seq_cfg.refresh = 1000; // in periods
-    seq_cfg.end_delay = 2000;
+    seq_cfg.refresh = 100; // in periods
     let mut pwm = unwrap!(pwm::SequencePwm::new_1ch(r.pwm, r.pwm_pin, config));
-    let seq_words = [62, 0, 0, 125, 125, 0, 0, 256];
-    let seq = pwm::SingleSequencer::new(&mut pwm, &seq_words, seq_cfg);
+    const Q: u16 = 4;
+    let seq_words = [
+        [16 * Q / 2, 0, 0, 16 * Q],
+        [12 * Q / 2, 0, 0, 12 * Q],
+        [9 * Q / 2, 0, 0, 8 * Q],
+        [0, 0, 0, 0],
+    ];
+    let seq = pwm::SingleSequencer::new(&mut pwm, seq_words.as_flattened(), seq_cfg);
     buzzer_en.set_high();
-    unwrap!(seq.start(pwm::SingleSequenceMode::Times(2)));
-    // let mut pwm = pwm::SimplePwm::new_1ch(r.pwm, r.pwm_pin);
-    // pwm.set_prescaler(pwm::Prescaler::Div128);
-    // pwm.set_max_duty(600);
-    // pwm.set_period(600);
-    // pwm.set_duty(0, 300);
-    // pwm.enable();
+    unwrap!(seq.start(pwm::SingleSequenceMode::Times(1)));
+    Timer::after_secs(1).await;
+    seq.stop();
+    buzzer_en.set_low();
 
     let led = async {
         loop {

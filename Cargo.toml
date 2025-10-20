@@ -48,6 +48,7 @@ lr11xx = { path = "../lr11xx" }
 defmtusb = { path = "../defmtusb" }
 qma6100p = { path = "qma6100p" }
 assign-resources = "0.5.0"
+nmea0183 = { version = "0.5.0", default-features = false }
 
 [profile.release]
 opt-level = "s"
