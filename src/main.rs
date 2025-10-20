@@ -541,11 +541,26 @@ async fn gpio_task(r: Gpio) {
         Duration::from_millis(3000),
     );
 
-    let buzzer_en = gpio::Output::new(r.buzzer_en, Low, Standard);
-    buzzer_en.persist();
-    let pwm = pwm::SimplePwm::new_1ch(r.pwm, r.pwm_pin);
-    pwm.set_prescaler(pwm::Prescaler::Div128);
-    pwm.set_max_duty(32767);
+    let mut buzzer_en = gpio::Output::new(r.buzzer_en, Low, Standard);
+    // buzzer_en.persist();
+
+    let mut config = pwm::Config::default();
+    config.prescaler = pwm::Prescaler::Div128; // 128/16 MHz = 8 µs
+    config.sequence_load = pwm::SequenceLoad::Waveform; // ch0, ch1, ch2, period
+    let mut seq_cfg = pwm::SequenceConfig::default();
+    seq_cfg.refresh = 1000; // in periods
+    seq_cfg.end_delay = 2000;
+    let mut pwm = unwrap!(pwm::SequencePwm::new_1ch(r.pwm, r.pwm_pin, config));
+    let seq_words = [62, 0, 0, 125, 125, 0, 0, 256];
+    let seq = pwm::SingleSequencer::new(&mut pwm, &seq_words, seq_cfg);
+    buzzer_en.set_high();
+    unwrap!(seq.start(pwm::SingleSequenceMode::Times(2)));
+    // let mut pwm = pwm::SimplePwm::new_1ch(r.pwm, r.pwm_pin);
+    // pwm.set_prescaler(pwm::Prescaler::Div128);
+    // pwm.set_max_duty(600);
+    // pwm.set_period(600);
+    // pwm.set_duty(0, 300);
+    // pwm.enable();
 
     let led = async {
         loop {
