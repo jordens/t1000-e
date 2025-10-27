@@ -532,13 +532,7 @@ async fn gnss(r: Gnss) {
     let _rtc_int = gpio::Output::new(r.rtc_int, Low, Standard);
     let mut config = uarte::Config::default();
     config.baudrate = uarte::Baudrate::BAUD115200;
-    let mut uart = uarte::Uarte::new(
-        r.uart,
-        r.rx,
-        r.tx,
-        Irq,
-        config,
-    );
+    let mut uart = uarte::Uarte::new(r.uart, r.rx, r.tx, Irq, config);
     // ag3335mn
     let mut buf = [0; 170];
     loop {
@@ -660,7 +654,7 @@ async fn echo(cdc: &mut CdcAcmClass<'static, MyDriver>) -> Result<(), Disconnect
 
 #[embassy_executor::task]
 async fn defmt_forward_task(cdc: CdcAcmClass<'static, MyDriver>) {
-    let _ = defmtusb::logger(cdc.split().0, 64).await;
+    let _ = defmt_embassy_usbserial::logger(cdc.split().0).await;
 }
 
 #[interrupt]
