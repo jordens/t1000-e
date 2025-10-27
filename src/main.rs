@@ -8,7 +8,7 @@ use assign_resources::assign_resources;
 use defmt::{assert_eq, expect, info, panic, unwrap};
 use embassy_futures::select::{Either, select};
 use embassy_nrf::{
-    Peri, bind_interrupts, buffered_uarte,
+    Peri, bind_interrupts,
     gpio::{
         self,
         Level::{High, Low},
@@ -111,7 +111,7 @@ assign_resources! {
 
 bind_interrupts!(struct Irq {
     UARTE0 => uarte::InterruptHandler<peripherals::UARTE0>;
-    UARTE1 => buffered_uarte::InterruptHandler<peripherals::UARTE1>;
+    UARTE1 => uarte::InterruptHandler<peripherals::UARTE1>;
     SPI2 => spim::InterruptHandler<peripherals::SPI2>;
     TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
     SAADC => saadc::InterruptHandler;
@@ -532,30 +532,25 @@ async fn gnss(r: Gnss) {
     let _rtc_int = gpio::Output::new(r.rtc_int, Low, Standard);
     let mut config = uarte::Config::default();
     config.baudrate = uarte::Baudrate::BAUD115200;
-    static RX_BUFFER: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; _]);
-    static TX_BUFFER: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; _]);
-    let mut uart = buffered_uarte::BufferedUarte::new(
+    let mut uart = uarte::Uarte::new(
         r.uart,
-        r.timer,
-        r.ppi0,
-        r.ppi1,
-        r.ppig,
         r.rx,
         r.tx,
         Irq,
         config,
-        RX_BUFFER.take(),
-        TX_BUFFER.take(),
     );
     // ag3335mn
-    let mut buf = [0; 128];
-    let mut nmea = nmea0183::Parser::new();
+    let mut buf = [0; 170];
     loop {
         let len = unwrap!(uart.read(&mut buf).await);
-        // let sentence = expect!(core::str::from_utf8(&buf[..len]), "str");
-        for msg in nmea.parse_from_bytes(&buf[..len]) {
-            info!("{}", defmt::Debug2Format(&msg));
+        let mut nmea = nmea::parse_bytes(&buf);
+        if let Ok(nmea::ParseResult::GGA(g)) = nmea {
+            info!("{}", g);
         }
+        // let sentence = expect!(core::str::from_utf8(&buf[..len]), "str");
+        // for msg in nmea.parse_from_bytes(&buf[len]) {
+        //     info!("{}", defmt::Debug2Format(&msg));
+        // }
 
         //expect!(nmea.parse(sentence), "nmea");
         //info!("NMEA {}", &nmea);
@@ -586,7 +581,7 @@ async fn gpio_task(r: Gpio) {
         [0, 0, 0, 0],
     ];
     let seq = pwm::SingleSequencer::new(&mut pwm, seq_words.as_flattened(), seq_cfg);
-    buzzer_en.set_high();
+    // buzzer_en.set_high(); // TODO: disabled
     unwrap!(seq.start(pwm::SingleSequenceMode::Times(1)));
     Timer::after_secs(1).await;
     seq.stop();

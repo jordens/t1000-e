@@ -48,7 +48,7 @@ lr11xx = { path = "../lr11xx" }
 defmtusb = { path = "../defmtusb" }
 qma6100p = { path = "qma6100p" }
 assign-resources = "0.5.0"
-nmea0183 = { version = "0.5.0", default-features = false }
+nmea = { version = "0.7.0", default-features = false, features = ["defmt-03", "GNSS"] }
 
 [profile.release]
 opt-level = "s"
