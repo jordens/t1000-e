@@ -166,9 +166,8 @@ async fn main(spawner: embassy_executor::Spawner) {
         let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
         config.manufacturer = Some("Experimental");
         config.product = Some("Rust T1000-E");
-        // config.serial_number = Some("12345678");
+        config.serial_number = Some("12345678");
         config.max_power = 200;
-        config.max_packet_size_0 = 64;
 
         static CONFIG_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; _]);
         static BOS_DESC: ConstStaticCell<[u8; 256]> = ConstStaticCell::new([0; _]);
@@ -258,7 +257,7 @@ enum RadioEvent {
 
 static RADIO: Channel<ThreadModeRawMutex, RadioEvent, 1> = Channel::new();
 
-async fn radio(r: Radio) {
+async fn radio(r: Radio) -> ! {
     let mut config = spim::Config::default();
     config.frequency = spim::Frequency::M16;
     let spim = spim::Spim::new(r.spi, Irq, r.sck, r.miso, r.mosi, config);
@@ -475,7 +474,7 @@ enum AccEvent {
 
 static ACC: Channel<ThreadModeRawMutex, AccEvent, 1> = Channel::new();
 
-async fn acc(r: Acc) {
+async fn acc(r: Acc) -> ! {
     let config = twim::Config::default();
     static TX_RAM_BUFFER: ConstStaticCell<[u8; 16]> = ConstStaticCell::new([0; _]);
     let mut int1 = gpio::Input::new(r.int, Pull::Up);
@@ -523,13 +522,13 @@ async fn acc(r: Acc) {
     }
 }
 
-async fn gnss(r: Gnss) {
+async fn gnss(r: Gnss) -> ! {
     let _en = gpio::Output::new(r.en, Low, Standard);
     let _vrtc_en = gpio::Output::new(r.vrtc_en, Low, Standard);
     let _reset = gpio::Output::new(r.reset, Low, Standard);
     let _nreset_out = gpio::Input::new(r.resetb_out, Pull::Up);
-    let _sleep_int = gpio::Output::new(r.sleep_int, Low, Standard);
-    let _rtc_int = gpio::Output::new(r.rtc_int, Low, Standard);
+    //let _sleep_int = gpio::Output::new(r.sleep_int, Low, Standard);
+    //let _rtc_int = gpio::Output::new(r.rtc_int, Low, Standard);
     let mut config = uarte::Config::default();
     config.baudrate = uarte::Baudrate::BAUD115200;
     let mut uart = uarte::Uarte::new(r.uart, r.rx, r.tx, Irq, config);
@@ -551,7 +550,7 @@ async fn gnss(r: Gnss) {
     }
 }
 
-async fn gpio_task(r: Gpio) {
+async fn gpio_task(r: Gpio) -> ! {
     let mut led_green = gpio::Output::new(r.led, Low, Standard);
     let btn = gpio::Input::new(r.button, Pull::Down);
     let mut btn = Classify::new(
@@ -600,12 +599,16 @@ async fn gpio_task(r: Gpio) {
                 Press::Short(3) => ACC.try_send(AccEvent::Info).ok(),
                 Press::Short(_) => Some(()),
                 Press::Long => {
-                    // const DFU_MAGIC_SERIAL_ONLY_RESET: u8 = 0x4e;
-                    const DFU_MAGIC_UF2_RESET: u8 = 0x57;
-                    // const DFU_MAGIC_OTA_RESET: u8 = 0xA8;
+                    #[repr(u8)]
+                    #[allow(unused)]
+                    enum DfuMagic {
+                        SerialOnly = 0x4e,
+                        Uf2 = 0x57,
+                        Ota = 0xa8,
+                    }
                     pac::POWER
                         .gpregret()
-                        .write(|w| w.set_gpregret(DFU_MAGIC_UF2_RESET));
+                        .write(|w| w.set_gpregret(DfuMagic::Uf2 as _));
                     cortex_m::peripheral::SCB::sys_reset();
                 }
                 Press::VeryLong => panic!(),
@@ -613,12 +616,13 @@ async fn gpio_task(r: Gpio) {
         }
     };
     embassy_futures::join::join(led, button).await;
+    panic!()
 }
 
 type MyDriver = usb::Driver<'static, HardwareVbusDetect>;
 
 #[embassy_executor::task]
-async fn usb(mut device: UsbDevice<'static, MyDriver>) {
+async fn usb(mut device: UsbDevice<'static, MyDriver>) -> ! {
     device.run().await;
     // device.disable().await;
 }
@@ -635,7 +639,7 @@ impl From<EndpointError> for Disconnected {
 }
 
 #[embassy_executor::task]
-async fn echo_task(mut cdc: CdcAcmClass<'static, MyDriver>) {
+async fn echo_task(mut cdc: CdcAcmClass<'static, MyDriver>) -> ! {
     loop {
         echo(&mut cdc).await.ok();
     }
